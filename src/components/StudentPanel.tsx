@@ -1,6 +1,16 @@
 import React, { useState } from "react";
 import { Aluno, Turma, Presenca, Pagamento } from "../types";
 import { Award, CheckCircle, Copy, CreditCard, Calendar, FileText, Footprints, Sparkles, Smartphone, Plus, Clock, HelpCircle, XCircle } from "lucide-react";
+import {
+  classificarSituacaoMensalidade,
+  formatarDataBR,
+  getDataHojeSaoPaulo,
+  obterCompetencia,
+  obterDataPagamento,
+  obterDataVencimento,
+  obterValorPago,
+  obterValorPrevisto,
+} from "../utils/financeiroMensalidades";
 
 interface StudentPanelProps {
   aluno: Aluno;
@@ -12,7 +22,7 @@ interface StudentPanelProps {
 
 export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSolicitarPresenca }: StudentPanelProps) {
   const [copiedPix, setCopiedPix] = useState(false);
-  const [selectedDate, setSelectedDate] = useState(new Date().toISOString().split("T")[0]);
+  const [selectedDate, setSelectedDate] = useState(getDataHojeSaoPaulo());
   const [requestStatusMsg, setRequestStatusMsg] = useState("");
 
   const studentPresencas = presencas.filter(p => p.alunoId === aluno.id);
@@ -459,37 +469,73 @@ export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSo
           </div>
 
           <div className="space-y-3">
-            <p className="text-xs font-bold text-zinc-300">Boletos para Pagamento PIX:</p>
-            {myPayments.map(p => (
-              <div key={p.id} className="p-3 bg-zinc-950 rounded border border-zinc-850 flex items-center justify-between text-xs">
-                <div className="space-y-0.5">
-                  <p className="font-bold text-white">Boleto Mensalidade {p.dataVencimento.split("-")[1]}/{p.dataVencimento.split("-")[0]}</p>
-                  <p className="text-zinc-400 font-mono">Vencimento: {p.dataVencimento}</p>
-                  <p className="text-[10px] text-zinc-400">Valor com Desconto Aplicado: <strong className="text-emerald-400">R$ {p.valor?.toFixed(2)}</strong></p>
-                </div>
-                
-                <div className="flex items-center gap-2">
-                  <span className={`px-2 py-0.5 rounded text-[9px] uppercase font-bold font-mono ${
-                    p.status === "Pago" ? "bg-emerald-950 text-emerald-400 border border-emerald-900" :
-                    p.status === "Atrasado" ? "bg-rose-950 text-rose-500 border border-rose-900" :
-                    "bg-amber-950 text-amber-500 border border-amber-900"
-                  }`}>
-                    {p.status}
-                  </span>
+            <p className="text-xs font-bold text-zinc-300">Mensalidades e Pagamentos:</p>
+            {myPayments.length === 0 ? (
+              <p className="text-xs text-zinc-500 font-mono">Nenhuma mensalidade lançada até o momento.</p>
+            ) : (
+              [...myPayments]
+                .sort((a, b) => obterDataVencimento(b).localeCompare(obterDataVencimento(a)))
+                .map(p => {
+                  const hojeSp = getDataHojeSaoPaulo();
+                  const info = classificarSituacaoMensalidade(p, hojeSp);
+                  const comp = obterCompetencia(p);
+                  const venc = obterDataVencimento(p);
+                  const pgto = obterDataPagamento(p);
+                  const valorPrev = obterValorPrevisto(p);
+                  const valorPago = obterValorPago(p);
 
-                  {p.status !== "Pago" && (
-                    <button
-                      id={`btn-copy-pix-${p.id}`}
-                      onClick={handleCopyPix}
-                      className="p-1.5 bg-red-800 hover:bg-red-900 text-white rounded font-sans transition-all flex items-center gap-1 font-bold text-[10px]"
-                    >
-                      <Copy className="w-3 h-3" />
-                      {copiedPix ? "Copiado!" : "Pix Copiar"}
-                    </button>
-                  )}
-                </div>
-              </div>
-            ))}
+                  return (
+                    <div key={p.id} className="p-3 bg-zinc-950 rounded border border-zinc-850 flex items-center justify-between gap-2 text-xs">
+                      <div className="space-y-0.5">
+                        <p className="font-bold text-white">Mensalidade {comp || "Sem competência"}</p>
+                        <p className="text-zinc-400 font-mono">
+                          Vencimento original: {venc ? formatarDataBR(venc) : "Não informado"}
+                        </p>
+                        {info.isPago ? (
+                          <p className="text-[10px] text-emerald-400 font-mono">
+                            Pago em: {pgto ? formatarDataBR(pgto) : "Sem data"} • Valor Pago: <strong>R$ {valorPago.toFixed(2)}</strong>
+                            <span className="text-zinc-500"> (Previsto: R$ {valorPrev.toFixed(2)})</span>
+                          </p>
+                        ) : (
+                          <p className="text-[10px] text-zinc-400">
+                            Valor Previsto: <strong className="text-emerald-400">R$ {valorPrev.toFixed(2)}</strong>
+                          </p>
+                        )}
+                        {info.inconsistencias.length > 0 && (
+                          <p className="text-[9.5px] text-amber-400 font-mono">
+                            ⚠️ {info.inconsistencias.join(" • ")}
+                          </p>
+                        )}
+                      </div>
+                      
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className={`px-2 py-0.5 rounded text-[9px] uppercase font-bold font-mono border ${
+                          info.isPago
+                            ? "bg-emerald-950 text-emerald-400 border-emerald-900"
+                            : info.isVencida
+                            ? "bg-rose-950 text-rose-500 border-rose-900"
+                            : info.isIsento
+                            ? "bg-blue-950 text-blue-400 border-blue-900"
+                            : "bg-amber-950 text-amber-500 border-amber-900"
+                        }`}>
+                          {info.label}
+                        </span>
+
+                        {!info.isPago && !info.isIsento && (
+                          <button
+                            id={`btn-copy-pix-${p.id}`}
+                            onClick={handleCopyPix}
+                            className="p-1.5 bg-red-800 hover:bg-red-900 text-white rounded font-sans transition-all flex items-center gap-1 font-bold text-[10px]"
+                          >
+                            <Copy className="w-3 h-3" />
+                            {copiedPix ? "Copiado!" : "Pix Copiar"}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+            )}
           </div>
 
           {copiedPix && (

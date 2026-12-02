@@ -57,23 +57,31 @@ const cleanStorageBucket = cleanConfigValue(rawStorageBucket);
 const cleanMessagingSenderId = cleanConfigValue(rawMessagingSenderId);
 const cleanAppId = cleanConfigValue(rawAppId);
 
-// Validação se a apiKey customizada é real para o Firebase (inicia com AIzaSy)
-const finalApiKey = (cleanApiKey.startsWith("AIzaSy") ? cleanApiKey : "") || productionFirebaseConfig.apiKey;
+// Validação estrita do formato real de API Key do Firebase (AIzaSy + 33 caracteres = 39 chars)
+// Impede que variáveis truncadas ou incompletas no ambiente de Preview sobrescrevam a chave oficial
+const isValidFirebaseApiKey = (key: string): boolean => /^AIzaSy[A-Za-z0-9_-]{33}$/.test(key);
+const isValidFirebaseAppId = (id: string): boolean => /^1:\d+:web:[a-f0-9]+$/i.test(id);
+
+const useEnvProject = !cleanProjectId || cleanProjectId === productionFirebaseConfig.projectId;
+const finalApiKey =
+  useEnvProject && isValidFirebaseApiKey(cleanApiKey)
+    ? cleanApiKey
+    : productionFirebaseConfig.apiKey;
 
 const firebaseConfig = {
   apiKey: finalApiKey,
-  authDomain: cleanAuthDomain || productionFirebaseConfig.authDomain,
-  projectId: cleanProjectId || productionFirebaseConfig.projectId,
-  storageBucket: cleanStorageBucket || productionFirebaseConfig.storageBucket,
-  messagingSenderId: cleanMessagingSenderId || productionFirebaseConfig.messagingSenderId,
-  appId: cleanAppId || productionFirebaseConfig.appId,
+  authDomain: (useEnvProject && cleanAuthDomain) || productionFirebaseConfig.authDomain,
+  projectId: productionFirebaseConfig.projectId,
+  storageBucket: (useEnvProject && cleanStorageBucket) || productionFirebaseConfig.storageBucket,
+  messagingSenderId: (useEnvProject && cleanMessagingSenderId) || productionFirebaseConfig.messagingSenderId,
+  appId:
+    useEnvProject && isValidFirebaseAppId(cleanAppId)
+      ? cleanAppId
+      : productionFirebaseConfig.appId,
 };
 
 // Initialize Firebase App
 console.log("Firebase Project:", firebaseConfig.projectId);
-console.log("Firestore Database:", "(default)");
-console.log("Firebase Config Efetiva:", firebaseConfig);
-console.log("Import Meta Env:", (import.meta as any).env);
 
 const app = initializeApp(firebaseConfig);
 

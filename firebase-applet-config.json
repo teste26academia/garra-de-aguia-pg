@@ -3,8 +3,10 @@
   "appId": "1:204499771784:web:b0f672c7898ddd2050da3d",
   "apiKey": "AIzaSyAGU9FTOelHYghBd2KhTIQGYBpuacYBJgk",
   "authDomain": "garra-de-aguia-pg.firebaseapp.com",
-  "firestoreDatabaseId": "(default)",
+  "firestoreDatabaseId": "ai-studio-121dc790-a4d3-4a26-8868-2a076a78af4f",
   "storageBucket": "garra-de-aguia-pg.firebasestorage.app",
   "messagingSenderId": "204499771784",
-  "measurementId": ""
+  "measurementId": "G-FK9V2VBDG2",
+  "oAuthClientId": "204499771784-0s1655j41c8r2o3mp9tkjoa8m8orha6f.apps.googleusercontent.com",
+  "recaptchaSiteKey": ""
 }

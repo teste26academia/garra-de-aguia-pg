@@ -15,6 +15,19 @@ import {
   DollarSign
 } from "lucide-react";
 import { Pagamento, Aluno, Turma, Presenca, Produto, Venda, Familia, AlunoModalidade, Exame } from "../types";
+import {
+  classificarSituacaoMensalidade,
+  formatarDataBR,
+  getDataHojeSaoPaulo,
+  isMensalidadeIsenta,
+  isMensalidadePaga,
+  isMensalidadeVencida,
+  obterCompetencia,
+  obterDataPagamento,
+  obterDataVencimento,
+  obterValorPago,
+  obterValorPrevisto,
+} from "../utils/financeiroMensalidades";
 
 interface RelatoriosProps {
   pagamentos: Pagamento[];
@@ -28,6 +41,7 @@ interface RelatoriosProps {
   activeRole?: string;
   alunoModalidades?: AlunoModalidade[];
   exames?: Exame[];
+  initialReport?: string | null;
 }
 
 export function Relatorios({ 
@@ -41,15 +55,24 @@ export function Relatorios({
   familias = [],
   activeRole = "ALUNO",
   alunoModalidades = [],
-  exames = []
+  exames = [],
+  initialReport = null
 }: RelatoriosProps) {
-  const [activeReport, setActiveReport] = useState<string | null>(null);
+  const [activeReport, setActiveReport] = useState<string | null>(initialReport);
+
+  React.useEffect(() => {
+    if (initialReport !== undefined) {
+      setActiveReport(initialReport);
+    }
+  }, [initialReport]);
 
   // States to support rich interactiveness and filters over official gradings and exams
   const [filterModalidade, setFilterModalidade] = useState<string>("TODAS");
   const [filterFaixa, setFilterFaixa] = useState<string>("TODAS");
   const [filterGraduacao, setFilterGraduacao] = useState<string>("TODAS");
   const [filterStatus, setFilterStatus] = useState<string>("TODOS");
+
+  const hojeSp = getDataHojeSaoPaulo();
 
   // Exclude sensitive headers or format cells for safe parsing
   const downloadCSV = (title: string, headers: string[], rows: any[][]) => {
@@ -58,7 +81,7 @@ export function Relatorios({
     const encodedUri = encodeURI(csvContent);
     const link = document.createElement("a");
     link.href = encodedUri;
-    link.download = `relatorio_${title}_${new Date().toISOString().split("T")[0]}.csv`;
+    link.download = `relatorio_${title}_${hojeSp}.csv`;
     link.click();
   };
 
@@ -162,35 +185,54 @@ export function Relatorios({
           <div className="bg-zinc-950 border border-zinc-900 p-4.5 rounded-2xl text-left space-y-3.5" id="reports-cash-closer-box">
             <h4 className="text-xs font-black uppercase text-amber-500 tracking-wider">Resumo Consolidado Interno</h4>
             
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="bg-black/60 border border-zinc-900 p-3.5 rounded-xl">
-                <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase">Receitas Homologadas</span>
-                <p className="text-sm font-black font-mono text-emerald-455">R$ {pagamentos.filter(p => p.status === "PAGO" || p.status === "Pago" || p.status === "EM DIA").reduce((a, b) => a + b.valor, 0).toFixed(2)}</p>
+                <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase">Receitas Recebidas</span>
+                <p className="text-sm font-black font-mono text-emerald-455">
+                  R$ {pagamentos.filter(p => isMensalidadePaga(p)).reduce((a, b) => a + obterValorPago(b), 0).toFixed(2)}
+                </p>
               </div>
               <div className="bg-black/60 border border-zinc-900 p-3.5 rounded-xl">
-                <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase">Boletos Pendentes</span>
-                <p className="text-sm font-black font-mono text-amber-550">R$ {pagamentos.filter(p => p.status === "PENDENTE" || p.status === "Pendente").reduce((a, b) => a + b.valor, 0).toFixed(2)}</p>
+                <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase">Pendentes a Vencer</span>
+                <p className="text-sm font-black font-mono text-amber-550">
+                  R$ {pagamentos.filter(p => !isMensalidadePaga(p) && !isMensalidadeIsenta(p) && !isMensalidadeVencida(p, hojeSp)).reduce((a, b) => a + obterValorPrevisto(b), 0).toFixed(2)}
+                </p>
+              </div>
+              <div className="bg-black/60 border border-zinc-900 p-3.5 rounded-xl">
+                <span className="text-[9px] font-mono font-bold text-zinc-400 uppercase">Cobranças Vencidas</span>
+                <p className="text-sm font-black font-mono text-red-500">
+                  R$ {pagamentos.filter(p => isMensalidadeVencida(p, hojeSp)).reduce((a, b) => a + obterValorPrevisto(b), 0).toFixed(2)}
+                </p>
               </div>
             </div>
 
             {/* Vencimentos list */}
             <div className="space-y-2">
-              <p className="text-[10px] font-mono font-extrabold text-zinc-400 uppercase">Controle de Inadimplência Rápidas:</p>
+              <p className="text-[10px] font-mono font-extrabold text-zinc-400 uppercase">Controle de Cobranças em Aberto:</p>
               <div className="max-h-[140px] overflow-y-auto space-y-1 text-xs">
-                {pagamentos.filter(p => p.status === "PENDENTE" || p.status === "Pendente" || p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado").map(p => (
-                  <div key={p.id} className="p-2.5 bg-[#141414] border border-zinc-900 rounded-xl flex items-center justify-between text-[11px]">
-                    <span className="text-white font-semibold truncate max-w-[155px]">{p.alunoNome}</span>
-                    <div className="flex items-center gap-2">
-                      <span className="text-zinc-400 font-mono font-bold">R$ {p.valor.toFixed(0)}</span>
-                      <button
-                        onClick={handleCopyPixKey}
-                        className="bg-red-800 text-white font-black text-[8px] uppercase tracking-wider py-1 px-2 rounded-xl cursor-pointer"
-                      >
-                        Copia Pix
-                      </button>
+                {pagamentos.filter(p => !isMensalidadePaga(p) && !isMensalidadeIsenta(p)).map(p => {
+                  const sit = classificarSituacaoMensalidade(p, hojeSp);
+                  const venc = obterDataVencimento(p);
+                  return (
+                    <div key={p.id} className="p-2.5 bg-[#141414] border border-zinc-900 rounded-xl flex items-center justify-between text-[11px] gap-2">
+                      <div className="min-w-0">
+                        <span className="text-white font-semibold truncate block max-w-[165px]">{p.alunoNome}</span>
+                        <span className="text-[9.5px] font-mono text-zinc-500">
+                          {obterCompetencia(p) || "-"} • Venc: {venc ? formatarDataBR(venc) : "-"} ({sit.label})
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-zinc-300 font-mono font-bold">R$ {obterValorPrevisto(p).toFixed(2)}</span>
+                        <button
+                          onClick={handleCopyPixKey}
+                          className="bg-red-800 text-white font-black text-[8px] uppercase tracking-wider py-1 px-2 rounded-xl cursor-pointer"
+                        >
+                          Copia Pix
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -367,13 +409,42 @@ export function Relatorios({
               <div className="border-b border-zinc-900 pb-2.5 flex justify-between items-center">
                 <div>
                   <h3 className="text-sm font-black text-white uppercase font-sans">Demonstrativo Financeiro Mensal</h3>
-                  <p className="text-[10px] text-zinc-500 font-mono">Consolidado geral de recebimentos, fluxo de faturamento por competência</p>
+                  <p className="text-[10px] text-zinc-500 font-mono">Competência, vencimento original fixo, data real de pagamento e valores previsto/pago</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    const headers = ["ID", "Aluno ID", "Aluno Nome", "Competencia", "Vencimento", "Valor R$", "Status", "Pgto Data", "Modo"];
-                    const rows = pagamentos.map(p => [p.id, p.alunoId, p.alunoNome || "", p.competencia || p.referencia || "", p.vencimento, p.valor, p.status, p.dataPagamento || "", p.formaPagamento || ""]);
+                    const headers = [
+                      "ID",
+                      "Aluno ID",
+                      "Aluno Nome",
+                      "Competencia",
+                      "Vencimento Original",
+                      "Valor Previsto R$",
+                      "Data Pagamento",
+                      "Valor Pago R$",
+                      "Situacao",
+                      "Forma Pagamento",
+                      "Alertas Historico"
+                    ];
+                    const rows = pagamentos.map(p => {
+                      const info = classificarSituacaoMensalidade(p, hojeSp);
+                      const venc = obterDataVencimento(p);
+                      const pgto = obterDataPagamento(p);
+                      return [
+                        p.id,
+                        p.alunoId,
+                        p.alunoNome || "",
+                        obterCompetencia(p) || "",
+                        venc ? formatarDataBR(venc) : "",
+                        obterValorPrevisto(p).toFixed(2),
+                        pgto ? formatarDataBR(pgto) : "",
+                        info.isPago ? obterValorPago(p).toFixed(2) : "",
+                        info.label,
+                        p.formaPagamento || "",
+                        info.inconsistencias.join(" | ")
+                      ];
+                    });
                     downloadCSV("financeiro_mensal", headers, rows);
                   }}
                   className="px-3 py-1.5 bg-red-850 hover:bg-red-800 text-white font-black text-[10px] rounded-lg uppercase font-mono tracking-wider flex items-center gap-1 cursor-pointer"
@@ -387,15 +458,21 @@ export function Relatorios({
               <div className="grid grid-cols-3 gap-3 font-mono">
                 <div className="bg-zinc-950 border border-zinc-900 p-3 rounded-xl">
                   <span className="text-[8px] text-zinc-500 block uppercase">Total Recebido</span>
-                  <span className="text-sm font-black text-emerald-400">R$ {pagamentos.filter(p => p.status === "PAGO" || p.status === "Pago" || p.status === "EM DIA").reduce((a, b) => a + b.valor, 0).toFixed(2)}</span>
+                  <span className="text-sm font-black text-emerald-400">
+                    R$ {pagamentos.filter(p => isMensalidadePaga(p)).reduce((a, b) => a + obterValorPago(b), 0).toFixed(2)}
+                  </span>
                 </div>
                 <div className="bg-zinc-950 border border-zinc-900 p-3 rounded-xl">
                   <span className="text-[8px] text-zinc-500 block uppercase">Total Pendente</span>
-                  <span className="text-sm font-black text-amber-500">R$ {pagamentos.filter(p => p.status === "PENDENTE" || p.status === "Pendente").reduce((a, b) => a + b.valor, 0).toFixed(2)}</span>
+                  <span className="text-sm font-black text-amber-500">
+                    R$ {pagamentos.filter(p => !isMensalidadePaga(p) && !isMensalidadeIsenta(p) && !isMensalidadeVencida(p, hojeSp)).reduce((a, b) => a + obterValorPrevisto(b), 0).toFixed(2)}
+                  </span>
                 </div>
                 <div className="bg-zinc-950 border border-zinc-900 p-3 rounded-xl">
                   <span className="text-[8px] text-zinc-500 block uppercase">Total Vencido</span>
-                  <span className="text-sm font-black text-red-500">R$ {pagamentos.filter(p => p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado").reduce((a, b) => a + b.valor, 0).toFixed(2)}</span>
+                  <span className="text-sm font-black text-red-500">
+                    R$ {pagamentos.filter(p => isMensalidadeVencida(p, hojeSp)).reduce((a, b) => a + obterValorPrevisto(b), 0).toFixed(2)}
+                  </span>
                 </div>
               </div>
 
@@ -405,30 +482,55 @@ export function Relatorios({
                   <thead>
                     <tr className="bg-black font-mono text-[9px] text-zinc-500 uppercase border-b border-zinc-900">
                       <th className="p-2.5">Nome Aluno</th>
-                      <th className="p-2.5">Periodo</th>
-                      <th className="p-2.5 font-right">Valor</th>
+                      <th className="p-2.5">Competência</th>
+                      <th className="p-2.5">Venc. Original</th>
+                      <th className="p-2.5">Previsto</th>
+                      <th className="p-2.5">Data Pgto</th>
+                      <th className="p-2.5">Pago</th>
                       <th className="p-2.5">Situação</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-900 text-zinc-400 font-sans">
-                    {pagamentos.map(p => (
-                      <tr key={p.id} className="hover:bg-zinc-900/40">
-                        <td className="p-2.5 text-white font-bold">{p.alunoNome || p.alunoId}</td>
-                        <td className="p-2.5 font-mono text-[11px]">{p.competencia || p.referencia}</td>
-                        <td className="p-2.5 font-mono text-zinc-200">R$ {p.valor.toFixed(2)}</td>
-                        <td className="p-2.5">
-                          <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
-                            (p.status === "PAGO" || p.status === "Pago" || p.status === "EM DIA")
-                              ? "bg-emerald-950 text-emerald-400"
-                              : (p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado")
-                              ? "bg-red-950 text-red-500"
-                              : "bg-amber-950 text-amber-550"
-                          }`}>
-                            {p.status || "PENDENTE"}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
+                    {pagamentos.map(p => {
+                      const info = classificarSituacaoMensalidade(p, hojeSp);
+                      const comp = obterCompetencia(p);
+                      const venc = obterDataVencimento(p);
+                      const pgto = obterDataPagamento(p);
+                      const valorPrev = obterValorPrevisto(p);
+                      const valorPago = obterValorPago(p);
+                      return (
+                        <tr key={p.id} className="hover:bg-zinc-900/40">
+                          <td className="p-2.5 text-white font-bold">
+                            {p.alunoNome || p.alunoId}
+                            {info.inconsistencias.length > 0 && (
+                              <span className="block text-[9px] font-mono font-normal text-amber-400">
+                                ⚠️ {info.inconsistencias.join(" • ")}
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-2.5 font-mono text-[11px]">{comp || "-"}</td>
+                          <td className="p-2.5 font-mono text-[11px]">{venc ? formatarDataBR(venc) : "-"}</td>
+                          <td className="p-2.5 font-mono text-zinc-300">R$ {valorPrev.toFixed(2)}</td>
+                          <td className="p-2.5 font-mono text-[11px]">{pgto ? formatarDataBR(pgto) : "-"}</td>
+                          <td className="p-2.5 font-mono text-emerald-400 font-bold">
+                            {info.isPago ? `R$ ${valorPago.toFixed(2)}` : "-"}
+                          </td>
+                          <td className="p-2.5">
+                            <span className={`px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
+                              info.isPago
+                                ? "bg-emerald-950 text-emerald-400"
+                                : info.isVencida
+                                ? "bg-red-950 text-red-500"
+                                : info.isIsento
+                                ? "bg-blue-950 text-blue-400"
+                                : "bg-amber-950 text-amber-550"
+                            }`}>
+                              {info.label}
+                            </span>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -440,14 +542,22 @@ export function Relatorios({
               <div className="border-b border-zinc-900 pb-2.5 flex justify-between items-center">
                 <div>
                   <h3 className="text-sm font-black text-red-500 uppercase font-sans">Dossiê de Alunos Inadimplentes</h3>
-                  <p className="text-[10px] text-zinc-500 font-mono">Listagem focada fiscal de inadimplência e correspondência de boletos vencidos</p>
+                  <p className="text-[10px] text-zinc-500 font-mono">Listagem focada de cobranças vencidas e ainda não quitadas</p>
                 </div>
                 <button
                   type="button"
                   onClick={() => {
-                    const delinquentBillings = pagamentos.filter(p => p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado");
-                    const headers = ["ID Cobrança", "Aluno ID", "Nome Aluno", "Competencia", "Vencimento", "Valor Divida R$"];
-                    const rows = delinquentBillings.map(d => [d.id, d.alunoId, d.alunoNome || "", d.competencia || "", d.vencimento, d.valor]);
+                    const delinquentBillings = pagamentos.filter(p => isMensalidadeVencida(p, hojeSp));
+                    const headers = ["ID Cobrança", "Aluno ID", "Nome Aluno", "Competencia", "Vencimento Original", "Valor Previsto R$", "Situacao"];
+                    const rows = delinquentBillings.map(d => [
+                      d.id,
+                      d.alunoId,
+                      d.alunoNome || "",
+                      obterCompetencia(d) || "",
+                      formatarDataBR(obterDataVencimento(d)),
+                      obterValorPrevisto(d).toFixed(2),
+                      classificarSituacaoMensalidade(d, hojeSp).label
+                    ]);
                     downloadCSV("inadimplentes_totais", headers, rows);
                   }}
                   className="px-3 py-1.5 bg-red-850 hover:bg-red-800 text-white font-black text-[10px] rounded-lg uppercase font-mono tracking-wider flex items-center gap-1 cursor-pointer"
@@ -462,26 +572,28 @@ export function Relatorios({
                 <table className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="bg-black font-mono text-[9px] text-zinc-550 uppercase border-b border-zinc-900">
-                      <th className="p-2.5">Aluno Omissor</th>
+                      <th className="p-2.5">Aluno</th>
+                      <th className="p-2.5">Competência</th>
                       <th className="p-2.5">Vencimento Original</th>
                       <th className="p-2.5 text-right">Valor em Débito</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-900 text-zinc-400 font-sans">
                     {(() => {
-                      const overdue = pagamentos.filter(p => p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado");
+                      const overdue = pagamentos.filter(p => isMensalidadeVencida(p, hojeSp));
                       if (overdue.length === 0) {
                         return (
                           <tr>
-                            <td colSpan={3} className="p-8 text-center text-emerald-400 font-mono text-xs">🥋 Nenhum aluno em atraso financeiro encontrado! Caixa 100% regularizado.</td>
+                            <td colSpan={4} className="p-8 text-center text-emerald-400 font-mono text-xs">🥋 Nenhum aluno em atraso financeiro encontrado! Caixa 100% regularizado.</td>
                           </tr>
                         );
                       }
                       return overdue.map(p => (
                         <tr key={p.id} className="hover:bg-zinc-905/40 text-left">
                           <td className="p-2.5 text-white font-bold">{p.alunoNome || p.alunoId}</td>
-                          <td className="p-2.5 font-mono text-red-500 font-bold">{p.vencimento}</td>
-                          <td className="p-2.5 text-right font-mono text-white text-sm font-black">R$ {p.valor.toFixed(2)}</td>
+                          <td className="p-2.5 font-mono text-zinc-300">{obterCompetencia(p) || "-"}</td>
+                          <td className="p-2.5 font-mono text-red-500 font-bold">{formatarDataBR(obterDataVencimento(p))}</td>
+                          <td className="p-2.5 text-right font-mono text-white text-sm font-black">R$ {obterValorPrevisto(p).toFixed(2)}</td>
                         </tr>
                       ));
                     })()}

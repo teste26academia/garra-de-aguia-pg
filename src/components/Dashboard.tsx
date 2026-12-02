@@ -11,20 +11,55 @@ import {
   TrendingUp,
   TrendingDown,
   ChevronRight,
-  Sparkles
+  Sparkles,
+  UserPlus,
+  ClipboardCheck,
+  DollarSign,
+  UserCheck
 } from "lucide-react";
 import { EagleClawLogo } from "./BrasaoOficial";
 import { Presenca, Aluno, Pagamento, GlobalConfigs, Turma, Exame, Produto, Venda, Familia } from "../types";
+import {
+  extrairInicioFimHorario,
+  extrairModalidadeLimpa,
+  getDataHojeSaoPaulo,
+  getDiaSemanaPorData,
+  getMinutosAgoraSaoPaulo,
+} from "../utils/frequenciaSemanal";
+import {
+  getCompetenciaAtualSaoPaulo,
+  isMensalidadeIsenta,
+  isMensalidadePaga,
+  isMensalidadeVencida,
+  obterCompetencia,
+  obterDataPagamento,
+  obterDataVencimento,
+  obterValorPago,
+  obterValorPrevisto,
+} from "../utils/financeiroMensalidades";
+
+export type AppTabId =
+  | "inicio"
+  | "alunos"
+  | "aulas"
+  | "presencas"
+  | "financeiro"
+  | "graduacoes"
+  | "relatorios"
+  | "eventos"
+  | "configuracoes"
+  | "menu";
 
 interface DashboardProps {
   activeRole: string;
   presencas: Presenca[];
   alunos: Aluno[];
+  turmas?: Turma[];
   pagamentos: Pagamento[];
   config: GlobalConfigs;
   defaultStudent?: Aluno;
   defaultStudentTurma?: Turma;
-  setActiveBottomTab: (tab: "inicio" | "alunos" | "presencas" | "relatorios" | "menu") => void;
+  setActiveBottomTab: (tab: AppTabId) => void;
   handleStudentCheckin?: () => void;
   studentStatusMsg?: string;
   graduacoes?: any[]; // Historico de graduacoes real do Firestore
@@ -32,12 +67,17 @@ interface DashboardProps {
   produtos?: Produto[];
   vendas?: Venda[];
   familias?: Familia[];
+  isAdminUser?: boolean;
+  onAbrirCadastroAluno?: () => void;
+  onAbrirPagamentos?: () => void;
+  onAbrirPortalAluno?: () => void;
 }
 
 export function Dashboard({
   activeRole,
   presencas,
   alunos,
+  turmas = [],
   pagamentos,
   config,
   defaultStudent,
@@ -49,11 +89,16 @@ export function Dashboard({
   exames = [],
   produtos = [],
   vendas = [],
-  familias = []
+  familias = [],
+  isAdminUser = false,
+  onAbrirCadastroAluno,
+  onAbrirPagamentos,
+  onAbrirPortalAluno
 }: DashboardProps) {
-  // Current month prefix format (YYYY-MM)
-  const currentMonthPrefix = new Date().toISOString().substring(0, 7); // Ex: "2026-06"
-  const currentMonthYearRef = new Date().toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric" }); // Ex: "06/2026"
+  // Data atual no fuso oficial da academia (America/Sao_Paulo)
+  const hojeIso = getDataHojeSaoPaulo();
+  const currentMonthPrefix = hojeIso.substring(0, 7); // Ex: "2026-12"
+  const currentMonthYearRef = getCompetenciaAtualSaoPaulo(); // Ex: "12/2026"
 
   // 1. Total de alunos
   const totalAlunos = alunos.length;
@@ -76,25 +121,29 @@ export function Dashboard({
     (p.status === "APPROVED" || p.status === "Presente")
   ).length;
 
-  // 5. Receita mensal (soma das mensalidades pagas no mês referente)
+  // 5. Receita mensal (soma do valor pago nas mensalidades da competência atual ou sem competência mas com vencimento/pagamento no mês)
   const receitaMensal = pagamentos
-    .filter(p => 
-      (p.referencia === currentMonthYearRef || (p.vencimento && p.vencimento.startsWith(currentMonthPrefix))) && 
-      ((p.status as string) === "Pago" || (p.status as string) === "EM DIA" || (p.status as string) === "Em Dia")
-    )
-    .reduce((acc, p) => acc + (p.valorFinal || p.valor || 0), 0);
+    .filter(p => {
+      if (!isMensalidadePaga(p)) return false;
+      const comp = obterCompetencia(p);
+      if (comp) return comp === currentMonthYearRef;
+      const venc = obterDataVencimento(p);
+      if (venc) return venc.startsWith(currentMonthPrefix);
+      return obterDataPagamento(p).startsWith(currentMonthPrefix);
+    })
+    .reduce((acc, p) => acc + obterValorPago(p), 0);
 
-  // 6. Mensalidades Pendentes (Soma total das mensalidades abertas pendentes)
-  const mensalidadesPendentesValor = pagamentos
-    .filter(p => (p.status as string) === "Pendente" || (p.status as string) === "PENDENTE")
-    .reduce((acc, p) => acc + (p.valorFinal || p.valor || 0), 0);
-  const mensalidadesPendentesCount = pagamentos.filter(p => (p.status as string) === "Pendente" || (p.status as string) === "PENDENTE").length;
+  // 6. Mensalidades Pendentes a vencer (exclui pagas, isentas e já vencidas)
+  const mensalidadesPendentesList = pagamentos.filter(
+    p => !isMensalidadePaga(p) && !isMensalidadeIsenta(p) && !isMensalidadeVencida(p, hojeIso)
+  );
+  const mensalidadesPendentesValor = mensalidadesPendentesList.reduce((acc, p) => acc + obterValorPrevisto(p), 0);
+  const mensalidadesPendentesCount = mensalidadesPendentesList.length;
 
-  // 7. Mensalidades Atrasadas (Soma total das mensalidades em atraso)
-  const mensalidadesAtrasadasValor = pagamentos
-    .filter(p => (p.status as string) === "Atrasado" || (p.status as string) === "ATRASADO")
-    .reduce((acc, p) => acc + (p.valorFinal || p.valor || 0), 0);
-  const mensalidadesAtrasadasCount = pagamentos.filter(p => (p.status as string) === "Atrasado" || (p.status as string) === "ATRASADO").length;
+  // 7. Mensalidades Vencidas / Atrasadas (não pagas após o vencimento original)
+  const mensalidadesAtrasadasList = pagamentos.filter(p => isMensalidadeVencida(p, hojeIso));
+  const mensalidadesAtrasadasValor = mensalidadesAtrasadasList.reduce((acc, p) => acc + obterValorPrevisto(p), 0);
+  const mensalidadesAtrasadasCount = mensalidadesAtrasadasList.length;
 
   // 8. Próximos exames (quantidade de exames de faixas marcados como PENDENTE)
   const proximosExamesValor = exames.filter(e => e.resultado === "PENDENTE" || e.resultado === "Pendente").length;
@@ -112,9 +161,32 @@ export function Dashboard({
     ? Math.min(100, Math.round((studentPresApproved.length / studentPresRef.length) * 100))
     : 100;
 
-  const currentCheckinStatus = studentPresRef.length > 0 && studentPresRef[0].data === new Date().toISOString().split('T')[0]
-    ? (studentPresRef[0].status === "PENDING" ? "Solicitado (Pendente)" : "Confirmado")
+  const currentCheckinStatus = sortedPresences.length > 0 && sortedPresences[0].data === hojeIso
+    ? (sortedPresences[0].status === "PENDING" ? "Solicitado (Pendente)" : "Confirmado")
     : "Não solicitado hoje";
+
+  // Agenda Inteligente de Hoje (America/Sao_Paulo)
+  const diaHojeInfo = getDiaSemanaPorData(hojeIso);
+  const minutosAgora = getMinutosAgoraSaoPaulo();
+  const aulasDeHoje = turmas
+    .filter((t) => Array.isArray(t.diasSemana) && t.diasSemana.includes(diaHojeInfo.curto))
+    .sort((a, b) => extrairInicioFimHorario(a.horario).inicioMin - extrairInicioFimHorario(b.horario).inicioMin);
+
+  const aulaEmAndamentoHoje = aulasDeHoje.find((t) => {
+    const h = extrairInicioFimHorario(t.horario);
+    return h.valido && minutosAgora >= h.inicioMin && minutosAgora <= h.fimMin;
+  });
+
+  const aulasJaRealizadasHoje = aulasDeHoje.filter((t) => {
+    const h = extrairInicioFimHorario(t.horario);
+    return h.valido && h.fimMin < minutosAgora;
+  });
+  const ultimaAulaHoje = aulasJaRealizadasHoje.length > 0 ? aulasJaRealizadasHoje[aulasJaRealizadasHoje.length - 1] : null;
+
+  const proximaAulaHoje = aulasDeHoje.find((t) => {
+    const h = extrairInicioFimHorario(t.horario);
+    return h.valido && h.inicioMin > minutosAgora;
+  });
 
   return (
     <div className="space-y-4 animate-fadeIn" id="dashboard-tab-content">
@@ -122,6 +194,180 @@ export function Dashboard({
       {/* 1. SE FOR ADMIN OU INSTRUTOR - PAINEL DO ADMINISTRADOR */}
       {activeRole !== "ALUNO" ? (
         <div className="space-y-4 font-sans text-left">
+          {/* AGENDA INTELIGENTE DE HOJE + GRADE DO DIA + PAINEL DE AÇÕES (ATALHOS) */}
+          <div className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 space-y-3" id="agenda-inteligente-hoje">
+            <div className="flex items-center justify-between border-b border-zinc-900 pb-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-amber-500" />
+                <h3 className="text-xs font-black uppercase tracking-wider text-amber-500 font-mono">
+                  Agenda Inteligente de Hoje
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveBottomTab("aulas")}
+                className="text-[10px] font-mono font-bold text-zinc-400 hover:text-white border border-zinc-800 bg-zinc-900 px-2.5 py-1 rounded-lg transition-colors cursor-pointer"
+              >
+                Ver Grade Completa
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="bg-black/50 border border-zinc-900 rounded-xl p-3 space-y-1">
+                <span className="text-[9px] font-mono uppercase text-zinc-500 block">Última aula realizada</span>
+                {ultimaAulaHoje ? (
+                  <>
+                    <p className="text-xs font-bold text-white uppercase">{extrairModalidadeLimpa(ultimaAulaHoje)}</p>
+                    <p className="text-[10px] font-mono text-zinc-400">{ultimaAulaHoje.horario}</p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-zinc-400 italic">Nenhum treino encerrado antes de agora.</p>
+                )}
+              </div>
+
+              <div className={`border rounded-xl p-3 space-y-1 ${aulaEmAndamentoHoje ? "bg-emerald-950/20 border-emerald-800/60" : "bg-black/50 border-zinc-900"}`}>
+                <span className="text-[9px] font-mono uppercase text-zinc-500 block">Aula em andamento</span>
+                {aulaEmAndamentoHoje ? (
+                  <>
+                    <p className="text-xs font-bold text-emerald-400 uppercase">{extrairModalidadeLimpa(aulaEmAndamentoHoje)}</p>
+                    <p className="text-[10px] font-mono text-zinc-300">{aulaEmAndamentoHoje.horario}</p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-zinc-400 italic">Intervalo de treinos no momento.</p>
+                )}
+              </div>
+
+              <div className="bg-black/50 border border-zinc-900 rounded-xl p-3 space-y-1">
+                <span className="text-[9px] font-mono uppercase text-zinc-500 block">Próxima aula</span>
+                {proximaAulaHoje ? (
+                  <>
+                    <p className="text-xs font-bold text-amber-400 uppercase">{extrairModalidadeLimpa(proximaAulaHoje)}</p>
+                    <p className="text-[10px] font-mono text-zinc-300">{proximaAulaHoje.horario}</p>
+                  </>
+                ) : (
+                  <p className="text-[11px] text-zinc-400 italic">Sem novas aulas programadas hoje.</p>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* GRADE DO DIA */}
+            <div className="lg:col-span-6 bg-zinc-950 border border-zinc-900 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between border-b border-zinc-900 pb-2">
+                <span className="text-xs font-black uppercase tracking-wider text-amber-500 font-mono">
+                  Grade do Dia ({diaHojeInfo.curto})
+                </span>
+                <span className="text-[10px] font-mono text-zinc-400">
+                  {aulasDeHoje.length} {aulasDeHoje.length === 1 ? "aula" : "aulas"}
+                </span>
+              </div>
+              {aulasDeHoje.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-4 text-center">Nenhuma aula cadastrada para hoje.</p>
+              ) : (
+                <div className="space-y-2 max-h-56 overflow-y-auto pr-1">
+                  {aulasDeHoje.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setActiveBottomTab("aulas")}
+                      className="w-full text-left bg-black/50 hover:bg-zinc-900/70 border border-zinc-900 hover:border-zinc-700 rounded-xl p-2.5 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <span className="inline-block px-1.5 py-0.5 rounded bg-red-950/60 border border-red-900/50 text-[9px] font-mono font-bold text-red-400 mb-0.5">
+                          {extrairModalidadeLimpa(t)}
+                        </span>
+                        <p className="text-xs font-bold text-white truncate">{t.nomeEstilo}</p>
+                        <p className="text-[10px] text-zinc-400 truncate">
+                          Aula mista · {t.instrutorNome || "Instrutor"}
+                        </p>
+                      </div>
+                      <span className="text-xs font-mono font-bold text-amber-400 shrink-0">
+                        {extrairInicioFimHorario(t.horario).inicio}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* PAINEL DE AÇÕES (6 ATALHOS RÁPIDOS) */}
+            <div className="lg:col-span-6 bg-zinc-950 border border-zinc-900 rounded-2xl p-4 space-y-3" id="painel-acoes-atalhos">
+              <div className="flex items-center justify-between border-b border-zinc-900 pb-2">
+                <span className="text-xs font-black uppercase tracking-wider text-amber-500 font-mono">
+                  Painel de Ações (Atalhos)
+                </span>
+                <span className="text-[10px] font-mono text-zinc-500">Acesso direto</span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("aulas")}
+                  className="bg-zinc-900/80 hover:bg-red-950/40 border border-zinc-800 hover:border-red-700 rounded-xl p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                >
+                  <ClipboardCheck className="w-5 h-5 text-amber-400" />
+                  <span className="text-[10px] font-black uppercase tracking-wide text-white">Chamada Rápida</span>
+                </button>
+
+                {activeRole === "ADMIN" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onAbrirCadastroAluno) onAbrirCadastroAluno();
+                      else setActiveBottomTab("alunos");
+                    }}
+                    className="bg-zinc-900/80 hover:bg-red-950/40 border border-red-900/60 hover:border-red-600 rounded-xl p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                  >
+                    <UserPlus className="w-5 h-5 text-red-400" />
+                    <span className="text-[10px] font-black uppercase tracking-wide text-white">Cadastrar Aluno</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onAbrirPagamentos) onAbrirPagamentos();
+                    else setActiveBottomTab("financeiro");
+                  }}
+                  className="bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 hover:border-amber-500/60 rounded-xl p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                >
+                  <DollarSign className="w-5 h-5 text-emerald-400" />
+                  <span className="text-[10px] font-black uppercase tracking-wide text-white">Pagamentos</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("financeiro")}
+                  className="bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 hover:border-amber-500/60 rounded-xl p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                >
+                  <CreditCard className="w-5 h-5 text-amber-400" />
+                  <span className="text-[10px] font-black uppercase tracking-wide text-white">Financeiro</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("graduacoes")}
+                  className="bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 hover:border-amber-500/60 rounded-xl p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                >
+                  <Award className="w-5 h-5 text-amber-400" />
+                  <span className="text-[10px] font-black uppercase tracking-wide text-white">Graduações</span>
+                </button>
+
+                {(isAdminUser || activeRole === "ADMIN") && onAbrirPortalAluno && (
+                  <button
+                    type="button"
+                    onClick={onAbrirPortalAluno}
+                    className="bg-zinc-900/80 hover:bg-zinc-800 border border-zinc-800 hover:border-sky-500/60 rounded-xl p-3 flex flex-col items-center justify-center gap-1.5 text-center transition-colors cursor-pointer"
+                  >
+                    <UserCheck className="w-5 h-5 text-sky-400" />
+                    <span className="text-[10px] font-black uppercase tracking-wide text-white">Portal Aluno</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+
           <div className="text-left pb-1 border-b border-zinc-900 flex justify-between items-center bg-black/40 p-3.5 rounded-2xl">
             <div>
               <span className="text-[9px] font-black tracking-widest text-red-500 uppercase font-mono">Controle da Associação</span>
@@ -205,7 +451,7 @@ export function Dashboard({
 
             {/* KPI 5: Receita Mensal */}
             <div 
-              onClick={() => setActiveBottomTab("relatorios")}
+              onClick={() => setActiveBottomTab("financeiro")}
               className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 cursor-pointer hover:border-teal-850 hover:bg-zinc-900/30 transition-all shadow-xl space-y-3"
             >
               <div className="flex justify-between items-center">
@@ -222,7 +468,7 @@ export function Dashboard({
 
             {/* KPI 6: Mensalidades Pendentes */}
             <div 
-              onClick={() => setActiveBottomTab("relatorios")}
+              onClick={() => setActiveBottomTab("financeiro")}
               className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 cursor-pointer hover:border-amber-500 hover:bg-zinc-900/30 transition-all shadow-xl space-y-3"
             >
               <div className="flex justify-between items-center">
@@ -239,7 +485,7 @@ export function Dashboard({
 
             {/* KPI 7: Mensalidades Atrasadas */}
             <div 
-              onClick={() => setActiveBottomTab("relatorios")}
+              onClick={() => setActiveBottomTab("financeiro")}
               className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 cursor-pointer hover:border-rose-850 hover:bg-zinc-900/30 transition-all shadow-xl space-y-3"
             >
               <div className="flex justify-between items-center">
@@ -256,7 +502,7 @@ export function Dashboard({
 
             {/* KPI 8: Próximos Exames */}
             <div 
-              onClick={() => setActiveBottomTab("relatorios")}
+              onClick={() => setActiveBottomTab("graduacoes")}
               className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 cursor-pointer hover:border-indigo-850 hover:bg-zinc-900/30 transition-all shadow-xl space-y-3"
             >
               <div className="flex justify-between items-center">
@@ -273,7 +519,7 @@ export function Dashboard({
 
             {/* KPI 9: Últimas Graduações */}
             <div 
-              onClick={() => setActiveBottomTab("relatorios")}
+              onClick={() => setActiveBottomTab("graduacoes")}
               className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 cursor-pointer hover:border-violet-850 hover:bg-zinc-900/30 transition-all shadow-xl space-y-3"
             >
               <div className="flex justify-between items-center">
@@ -438,7 +684,11 @@ export function Dashboard({
                 <span>{attendanceRate}%</span>
               </div>
               <div className="text-xs space-y-1 text-zinc-400 leading-normal font-sans">
-                <p>Status Financeiro: <span className={`font-bold ${defaultStudent?.statusFinanceiro && defaultStudent.statusFinanceiro.toUpperCase() === "EM DIA" ? "text-emerald-400" : "text-rose-500"}`}>{defaultStudent?.statusFinanceiro === "EM DIA" ? "EM DIA ✓" : "PENDENTE ⚠️"}</span></p>
+                <p>Status Financeiro: <span className={`font-bold ${
+                  ["EM DIA", "ISENTO"].includes((defaultStudent?.statusFinanceiro || "").toUpperCase())
+                    ? "text-emerald-400"
+                    : "text-rose-500"
+                }`}>{defaultStudent?.statusFinanceiro || "PENDENTE"}</span></p>
                 <p>Presenças Confirmadas: <strong className="text-white">{studentPresApproved.length} aulas</strong></p>
                 <p className="text-[10px] text-amber-500 font-semibold">Exame de Grau requer frequência ativa.</p>
               </div>

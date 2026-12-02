@@ -1,7 +1,27 @@
 import React, { useState, useEffect } from "react";
 import { Aluno, Turma, Instrutor, Pagamento, GlobalConfigs, Produto, Venda, Familia, Presenca } from "../types";
-import { Users, DollarSign, Award, Plus, Trash2, Search, UserPlus, BookOpen, Clock, UsersRound, Settings, CheckCircle2, AlertCircle, Sparkles, Megaphone, Smartphone, Activity, Pencil, BarChart3, Package, Download } from "lucide-react";
+import { Users, DollarSign, Award, Plus, Trash2, Search, UserPlus, BookOpen, Clock, UsersRound, Settings, CheckCircle2, AlertCircle, Sparkles, Megaphone, Smartphone, Activity, Pencil, BarChart3, Package, Download, Calendar, X } from "lucide-react";
 import DiagnosticPanel from "./DiagnosticPanel";
+import {
+  buscarMensalidadeDuplicada,
+  calcularVencimentoPorCompetencia,
+  classificarSituacaoMensalidade,
+  formatarDataBR,
+  getCompetenciaAtualSaoPaulo,
+  getDataHojeSaoPaulo,
+  isMensalidadeIsenta,
+  isMensalidadePaga,
+  isMensalidadeVencida,
+  normalizarCompetencia,
+  normalizarDataIso,
+  obterCompetencia,
+  obterDataPagamento,
+  obterDataVencimento,
+  obterValorPago,
+  obterValorPrevisto,
+  prepararBaixaPagamento,
+  prepararMensalidadeParaSalvar,
+} from "../utils/financeiroMensalidades";
 
 interface AdminPanelProps {
   alunos: Aluno[];
@@ -31,6 +51,7 @@ interface AdminPanelProps {
   onUpdateConfig: (newConfig: GlobalConfigs) => void;
   initialEditAluno?: Aluno;
   onCancelEdit?: () => void;
+  initialTab?: "alunos" | "configuracoes" | "diagnostico" | "instrutores" | "financeiro" | "produtos" | "familias" | "backup";
 }
 
 export default function AdminPanel({
@@ -60,9 +81,10 @@ export default function AdminPanel({
   onUpdateTurma,
   onUpdateConfig,
   initialEditAluno,
-  onCancelEdit
+  onCancelEdit,
+  initialTab
 }: AdminPanelProps) {
-  const [activeTab, setActiveTab] = useState<"alunos" | "configuracoes" | "diagnostico" | "instrutores" | "financeiro" | "produtos" | "familias" | "backup">("diagnostico");
+  const [activeTab, setActiveTab] = useState<"alunos" | "configuracoes" | "diagnostico" | "instrutores" | "financeiro" | "produtos" | "familias" | "backup">(initialTab || "diagnostico");
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatusAdmin, setFilterStatusAdmin] = useState<"ATIVOS" | "INATIVOS" | "PENDENTES" | "TODOS">("ATIVOS");
   const [showAddForm, setShowAddForm] = useState(false);
@@ -75,15 +97,27 @@ export default function AdminPanel({
   const [payCompetencia, setPayCompetencia] = useState("");
   const [payVencimento, setPayVencimento] = useState("");
   const [payValor, setPayValor] = useState(160);
+  const [payValorPago, setPayValorPago] = useState(160);
   const [payStatus, setPayStatus] = useState<"PENDENTE" | "PAGO" | "VENCIDO">("PENDENTE");
   const [payDataPagamento, setPayDataPagamento] = useState("");
   const [payFormaPagamento, setPayFormaPagamento] = useState("PIX");
   const [payObservacoes, setPayObservacoes] = useState("");
+  const [payErrorMsg, setPayErrorMsg] = useState<string | null>(null);
+
+  // Modal de Baixa de Pagamento (sem alterar vencimento original nem competência)
+  const [baixaTarget, setBaixaTarget] = useState<Pagamento | null>(null);
+  const [baixaDataPagamento, setBaixaDataPagamento] = useState("");
+  const [baixaValorPago, setBaixaValorPago] = useState(0);
+  const [baixaFormaPagamento, setBaixaFormaPagamento] = useState("PIX");
+  const [baixaObservacoes, setBaixaObservacoes] = useState("");
+  const [baixaSaving, setBaixaSaving] = useState(false);
 
   const [bulkCompetencia, setBulkCompetencia] = useState("");
   const [bulkVencimento, setBulkVencimento] = useState("");
   const [bulkValor, setBulkValor] = useState(160);
+  const [isGeneratingBulk, setIsGeneratingBulk] = useState(false);
   const [searchTermFinanceiro, setSearchTermFinanceiro] = useState("");
+  const [filtroSituacaoFinanceiro, setFiltroSituacaoFinanceiro] = useState<"TODAS" | "PENDENTES" | "VENCIDAS" | "PAGAS">("TODAS");
 
   // MÓDULO 2 & 3: PRODUTOS & VENDAS STATES
   const [showProdForm, setShowProdForm] = useState(false);
@@ -115,6 +149,12 @@ export default function AdminPanel({
       setActiveTab("alunos");
     }
   }, [initialEditAluno]);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Instructor Form states
   const [instNome, setInstNome] = useState("");
@@ -158,6 +198,7 @@ export default function AdminPanel({
   const [configAviso, setConfigAviso] = useState(config.avisoMural);
   const [configSuporte, setConfigSuporte] = useState(config.contatoSuporte);
   const [configEndereco, setConfigEndereco] = useState(config.enderecoAcademia);
+  const [configDiaVencimento, setConfigDiaVencimento] = useState(config.diaVencimentoPadrao || 5);
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false);
 
   // Helper calculated net mensualidade
@@ -328,7 +369,8 @@ export default function AdminPanel({
       descontoFamiliarFixoPadrao: configFixo,
       avisoMural: configAviso,
       contatoSuporte: configSuporte,
-      enderecoAcademia: configEndereco
+      enderecoAcademia: configEndereco,
+      diaVencimentoPadrao: Math.min(28, Math.max(1, Number(configDiaVencimento) || 5))
     });
     setConfigSaveSuccess(true);
     setTimeout(() => setConfigSaveSuccess(false), 3000);
@@ -1392,24 +1434,30 @@ export default function AdminPanel({
       ) : activeTab === "financeiro" ? (
         <div className="space-y-6">
           {/* Header */}
-          <div className="flex justify-between items-center bg-zinc-900/35 p-4 rounded-xl border border-zinc-800">
+          <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-3 bg-zinc-900/35 p-4 rounded-xl border border-zinc-800">
             <div className="text-left font-sans">
               <h3 className="text-sm font-black uppercase text-amber-500 tracking-wider">Módulo Financeiro Geral (Coleção: mensalidades)</h3>
-              <p className="text-zinc-400 text-xs mt-0.5">Gestão de mensalidades individuais, cobranças em lote e faturamento</p>
+              <p className="text-zinc-400 text-xs mt-0.5">
+                Pagamento antecipado por competência • Vencimento original preservado em qualquer baixa
+              </p>
             </div>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => {
+                  const compPadrao = getCompetenciaAtualSaoPaulo();
+                  const vencPadrao = calcularVencimentoPorCompetencia(compPadrao, config.diaVencimentoPadrao || 5);
                   setEditingPayId(null);
                   setPayAlunoId("");
-                  setPayCompetencia("");
-                  setPayVencimento("");
+                  setPayCompetencia(compPadrao);
+                  setPayVencimento(vencPadrao);
                   setPayValor(160);
+                  setPayValorPago(160);
                   setPayStatus("PENDENTE");
-                  setPayDataPagamento("");
+                  setPayDataPagamento(getDataHojeSaoPaulo());
                   setPayFormaPagamento("PIX");
                   setPayObservacoes("");
+                  setPayErrorMsg(null);
                   setShowPayForm(!showPayForm);
                 }}
                 className="px-4 py-2 bg-red-850 hover:bg-red-800 text-white font-black text-xs tracking-wider uppercase rounded-xl transition-all flex items-center gap-1 cursor-pointer"
@@ -1420,37 +1468,256 @@ export default function AdminPanel({
             </div>
           </div>
 
-          {/* Form manual billing */}
+          {/* Modal de Baixa Rápida de Pagamento */}
+          {baixaTarget && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div className="fixed inset-0 bg-black/80 backdrop-blur-sm" onClick={() => !baixaSaving && setBaixaTarget(null)} />
+              <div className="relative z-10 w-full max-w-md bg-zinc-950 border border-zinc-800 rounded-2xl p-5 space-y-4 text-left shadow-2xl animate-fadeIn">
+                <div className="flex items-start justify-between border-b border-zinc-800 pb-3">
+                  <div>
+                    <h4 className="text-xs font-black uppercase text-amber-500 tracking-wider font-mono">
+                      Registrar Pagamento (Baixa)
+                    </h4>
+                    <p className="text-sm font-bold text-white mt-0.5">{baixaTarget.alunoNome || baixaTarget.alunoId}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={baixaSaving}
+                    onClick={() => setBaixaTarget(null)}
+                    className="text-zinc-500 hover:text-white p-1"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {/* Resumo imutável da competência e vencimento original */}
+                <div className="grid grid-cols-3 gap-2 bg-black/60 border border-zinc-850 rounded-xl p-3 text-xs font-mono">
+                  <div>
+                    <span className="text-[9px] text-zinc-500 uppercase block">Competência</span>
+                    <strong className="text-white">{obterCompetencia(baixaTarget) || "Não inf."}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[9px] text-zinc-500 uppercase block">Vencimento Fixo</span>
+                    <strong className="text-amber-400">{formatarDataBR(obterDataVencimento(baixaTarget))}</strong>
+                  </div>
+                  <div>
+                    <span className="text-[9px] text-zinc-500 uppercase block">Valor Previsto</span>
+                    <strong className="text-zinc-200">R$ {obterValorPrevisto(baixaTarget).toFixed(2)}</strong>
+                  </div>
+                </div>
+
+                <div className="space-y-3">
+                  <div>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                      Data Real do Recebimento *
+                    </label>
+                    <input
+                      type="date"
+                      value={baixaDataPagamento}
+                      onChange={(e) => setBaixaDataPagamento(e.target.value)}
+                      className="w-full bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg text-white font-mono text-xs"
+                    />
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                        Valor Pago (R$) *
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={baixaValorPago}
+                        onChange={(e) => setBaixaValorPago(Number(e.target.value))}
+                        className="w-full bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg text-emerald-400 font-bold font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                        Forma de Pagamento
+                      </label>
+                      <select
+                        value={baixaFormaPagamento}
+                        onChange={(e) => setBaixaFormaPagamento(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg text-white font-mono text-xs"
+                      >
+                        <option value="PIX">PIX</option>
+                        <option value="Dinheiro">Dinheiro</option>
+                        <option value="Cartão de Crédito">Cartão de Crédito</option>
+                        <option value="Cartão de Débito">Cartão de Débito</option>
+                        <option value="Transferência">Transferência</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                      Observações do Recebimento
+                    </label>
+                    <input
+                      type="text"
+                      value={baixaObservacoes}
+                      onChange={(e) => setBaixaObservacoes(e.target.value)}
+                      placeholder="Ex: Pago antecipado via PIX"
+                      className="w-full bg-zinc-900 border border-zinc-800 p-2 rounded-lg text-white font-sans text-xs"
+                    />
+                  </div>
+
+                  {/* Pré-visualização automática sem alterar o vencimento original */}
+                  {(() => {
+                    const preview = classificarSituacaoMensalidade({
+                      ...baixaTarget,
+                      status: "PAGO",
+                      dataPagamento: baixaDataPagamento,
+                    });
+                    return (
+                      <div className="bg-emerald-950/30 border border-emerald-900/50 rounded-xl p-3 text-[11px] space-y-1">
+                        <p className="font-bold text-emerald-300">
+                          Situação resultante: {preview.label}
+                        </p>
+                        <p className="text-zinc-400">
+                          O vencimento original ({formatarDataBR(obterDataVencimento(baixaTarget))}) e a competência ({obterCompetencia(baixaTarget) || "-"}) permanecerão inalterados.
+                        </p>
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
+                  <button
+                    type="button"
+                    disabled={baixaSaving}
+                    onClick={() => setBaixaTarget(null)}
+                    className="px-4 py-2 border border-zinc-800 text-zinc-400 rounded-lg text-xs cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={baixaSaving}
+                    onClick={async () => {
+                      const dataIso = normalizarDataIso(baixaDataPagamento);
+                      if (!dataIso) {
+                        alert("Informe a data real de recebimento.");
+                        return;
+                      }
+                      if (baixaValorPago <= 0) {
+                        alert("Informe o valor efetivamente recebido.");
+                        return;
+                      }
+                      setBaixaSaving(true);
+                      try {
+                        const upd = prepararBaixaPagamento(baixaTarget, {
+                          dataPagamento: dataIso,
+                          valorPago: Number(baixaValorPago),
+                          formaPagamento: baixaFormaPagamento,
+                          observacoes: baixaObservacoes,
+                        });
+                        if (onSaveMensalidade) {
+                          await onSaveMensalidade(upd);
+                        }
+                        setBaixaTarget(null);
+                      } finally {
+                        setBaixaSaving(false);
+                      }
+                    }}
+                    className="px-5 py-2 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-lg text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {baixaSaving ? "Salvando..." : "Confirmar Pagamento"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Form manual billing / Edit */}
           {showPayForm && (
             <div className="bg-zinc-900 border border-zinc-800 p-5 rounded-2xl space-y-4 animate-fadeIn text-left font-sans max-w-3xl">
-              <h4 className="text-xs font-black uppercase text-amber-500 tracking-wider font-mono">
-                {editingPayId ? "📝 Editar Cobrança Financeira" : "💵 Lançar Cobrança Manual"}
-              </h4>
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase text-amber-500 tracking-wider font-mono">
+                  {editingPayId ? "📝 Editar Cobrança / Pagamento" : "💵 Lançar Cobrança Manual"}
+                </h4>
+                {editingPayId && (
+                  <span className="text-[10px] font-mono text-amber-400 bg-amber-950/40 border border-amber-900/60 px-2 py-0.5 rounded">
+                    Competência e vencimento original protegidos
+                  </span>
+                )}
+              </div>
+
+              {payErrorMsg && (
+                <div className="p-3 rounded-xl bg-red-950/60 border border-red-800 text-xs text-red-300 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+                  <span>{payErrorMsg}</span>
+                </div>
+              )}
+
               <form onSubmit={async (e) => {
                 e.preventDefault();
-                if (!payAlunoId || !payCompetencia || !payVencimento || payValor <= 0) {
-                  alert("Por favor, preencha todos os campos obrigatórios.");
+                setPayErrorMsg(null);
+                const compNorm = normalizarCompetencia(payCompetencia);
+                const vencNorm = normalizarDataIso(payVencimento);
+
+                if (!payAlunoId || !compNorm || !/^\d{2}\/\d{4}$/.test(compNorm)) {
+                  setPayErrorMsg("Selecione o aluno e informe a competência no formato MM/AAAA (ex: 01/2027).");
                   return;
                 }
+                if (!vencNorm || payValor <= 0) {
+                  setPayErrorMsg("Informe a data de vencimento original e um valor previsto maior que zero.");
+                  return;
+                }
+
+                const duplicada = buscarMensalidadeDuplicada(pagamentos, payAlunoId, compNorm, editingPayId);
+                if (duplicada) {
+                  setPayErrorMsg(
+                    `Já existe mensalidade para este aluno na competência ${compNorm} (Venc.: ${formatarDataBR(obterDataVencimento(duplicada))}). Edite o registro existente em vez de criar duplicidade.`
+                  );
+                  return;
+                }
+
+                if (payStatus === "PAGO") {
+                  const pgtoIso = normalizarDataIso(payDataPagamento);
+                  if (!pgtoIso) {
+                    setPayErrorMsg("Informe a data real em que o pagamento foi recebido.");
+                    return;
+                  }
+                  if (payValorPago <= 0) {
+                    setPayErrorMsg("Informe o valor efetivamente pago.");
+                    return;
+                  }
+                }
+
+                const registroAnterior = editingPayId ? pagamentos.find(p => p.id === editingPayId) : undefined;
                 const alObj = alunos.find(a => a.id === payAlunoId);
-                const payment: Pagamento = {
+                const rawPayment: Pagamento = {
+                  ...(registroAnterior || {}),
                   id: editingPayId || `mensalidade_${Date.now()}`,
                   alunoId: payAlunoId,
-                  alunoNome: alObj ? alObj.nome : "Aluno avulso",
-                  referencia: payCompetencia,
-                  competencia: payCompetencia,
-                  vencimento: payVencimento,
-                  valor: Number(payValor),
+                  alunoNome: alObj ? alObj.nome : (registroAnterior?.alunoNome || "Aluno avulso"),
+                  referencia: compNorm,
+                  competencia: compNorm,
+                  vencimento: vencNorm,
+                  dataVencimento: vencNorm,
+                  valor: registroAnterior?.valor ?? Number(payValor),
                   valorFinal: Number(payValor),
+                  valorPrevisto: Number(payValor),
                   status: payStatus,
-                  dataPagamento: payStatus === "PAGO" ? (payDataPagamento || new Date().toISOString().split("T")[0]) : undefined,
-                  formaPagamento: payStatus === "PAGO" ? payFormaPagamento : undefined,
+                  ...(payStatus === "PAGO"
+                    ? {
+                        dataPagamento: normalizarDataIso(payDataPagamento),
+                        valorPago: Number(payValorPago),
+                        formaPagamento: payFormaPagamento,
+                      }
+                    : {}),
                   observacoes: payObservacoes
                 };
+                const finalPayment = prepararMensalidadeParaSalvar(rawPayment, registroAnterior);
+
                 if (onSaveMensalidade) {
-                  await onSaveMensalidade(payment);
-                  alert("Lançamento financeiro realizado com sucesso!");
+                  await onSaveMensalidade(finalPayment);
+                  alert("Registro financeiro salvo com sucesso!");
                   setShowPayForm(false);
+                  setEditingPayId(null);
                 }
               }} className="space-y-4">
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -1458,8 +1725,25 @@ export default function AdminPanel({
                     <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Selecionar Aluno *</label>
                     <select
                       value={payAlunoId}
-                      onChange={(e) => setPayAlunoId(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-850 p-2 rounded-lg text-white font-mono text-[11px]"
+                      disabled={Boolean(editingPayId)}
+                      onChange={(e) => {
+                        const idSel = e.target.value;
+                        setPayAlunoId(idSel);
+                        setPayErrorMsg(null);
+                        if (!editingPayId && idSel) {
+                          const alSel = alunos.find(a => a.id === idSel);
+                          if (alSel) {
+                            const net = calculateNetPrice(
+                              alSel.mensalidade || 160,
+                              alSel.descontoFamiliaTipo || "nenhum",
+                              alSel.descontoFamiliaValor || 0
+                            );
+                            setPayValor(net);
+                            setPayValorPago(net);
+                          }
+                        }
+                      }}
+                      className="w-full bg-zinc-950 border border-zinc-850 p-2 rounded-lg text-white font-mono text-[11px] disabled:opacity-60"
                     >
                       <option value="">Selecione...</option>
                       {alunos.map(al => (
@@ -1468,19 +1752,24 @@ export default function AdminPanel({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Competência * (Ex: 06/2026)</label>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Competência * (MM/AAAA)</label>
                     <input
                       type="text"
-                      placeholder="MM/AAAA"
+                      placeholder="Ex: 01/2027"
                       value={payCompetencia}
-                      onChange={(e) => setPayCompetencia(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
+                      readOnly={Boolean(editingPayId && (payStatus === "PAGO" || Boolean(pagamentos.find(p => p.id === editingPayId)?.competencia || pagamentos.find(p => p.id === editingPayId)?.referencia)))}
+                      onChange={(e) => {
+                        setPayCompetencia(e.target.value);
+                        setPayErrorMsg(null);
+                      }}
+                      className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px] read-only:opacity-65 read-only:cursor-not-allowed"
                     />
                   </div>
                   <div>
-                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Valor R$ *</label>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Valor Previsto R$ *</label>
                     <input
                       type="number"
+                      step="0.01"
                       value={payValor}
                       onChange={(e) => setPayValor(Number(e.target.value))}
                       className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
@@ -1490,19 +1779,31 @@ export default function AdminPanel({
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
-                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Data de Vencimento *</label>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">
+                      Vencimento Original (Fixo) *
+                    </label>
                     <input
                       type="date"
                       value={payVencimento}
+                      readOnly={Boolean(editingPayId && (payStatus === "PAGO" || Boolean(obterDataVencimento(pagamentos.find(p => p.id === editingPayId) || {}))))}
                       onChange={(e) => setPayVencimento(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
+                      className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-amber-300 font-mono text-[11px] read-only:opacity-65 read-only:cursor-not-allowed"
                     />
                   </div>
                   <div>
                     <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Status de Cobrança</label>
                     <select
                       value={payStatus}
-                      onChange={(e) => setPayStatus(e.target.value as any)}
+                      onChange={(e) => {
+                        const st = e.target.value as "PENDENTE" | "PAGO" | "VENCIDO";
+                        setPayStatus(st);
+                        if (st === "PAGO" && !payDataPagamento) {
+                          setPayDataPagamento(getDataHojeSaoPaulo());
+                        }
+                        if (st === "PAGO" && (!payValorPago || payValorPago <= 0)) {
+                          setPayValorPago(payValor);
+                        }
+                      }}
                       className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
                     >
                       <option value="PENDENTE">PENDENTE</option>
@@ -1512,31 +1813,59 @@ export default function AdminPanel({
                   </div>
                   {payStatus === "PAGO" && (
                     <div>
-                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Data de Pagamento</label>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Data Real do Pagamento *</label>
                       <input
                         type="date"
                         value={payDataPagamento}
                         onChange={(e) => setPayDataPagamento(e.target.value)}
-                        className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
+                        className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-emerald-300 font-mono text-[11px]"
                       />
                     </div>
                   )}
                 </div>
 
                 {payStatus === "PAGO" && (
-                  <div>
-                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Forma de Pagamento</label>
-                    <select
-                      value={payFormaPagamento}
-                      onChange={(e) => setPayFormaPagamento(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
-                    >
-                      <option value="PIX">PIX</option>
-                      <option value="Dinheiro">Dinheiro</option>
-                      <option value="Cartão de Crédito">Cartão de Crédito</option>
-                      <option value="Cartão de Débito">Cartão de Débito</option>
-                      <option value="Transferência">Transferência Bancária</option>
-                    </select>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Valor Pago R$ *</label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={payValorPago}
+                        onChange={(e) => setPayValorPago(Number(e.target.value))}
+                        className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-emerald-400 font-bold font-mono text-[11px]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Forma de Pagamento</label>
+                      <select
+                        value={payFormaPagamento}
+                        onChange={(e) => setPayFormaPagamento(e.target.value)}
+                        className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
+                      >
+                        <option value="PIX">PIX</option>
+                        <option value="Dinheiro">Dinheiro</option>
+                        <option value="Cartão de Crédito">Cartão de Crédito</option>
+                        <option value="Cartão de Débito">Cartão de Débito</option>
+                        <option value="Transferência">Transferência Bancária</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {payStatus === "PAGO" && payVencimento && payDataPagamento && (
+                  <div className="bg-black/50 border border-zinc-800 rounded-xl p-2.5 text-[11px] font-mono text-zinc-300">
+                    Classificação automática:{" "}
+                    <strong className="text-amber-400">
+                      {classificarSituacaoMensalidade({
+                        competencia: payCompetencia,
+                        vencimento: payVencimento,
+                        dataVencimento: payVencimento,
+                        status: "PAGO",
+                        dataPagamento: payDataPagamento,
+                      }).label}
+                    </strong>{" "}
+                    (Vencimento mantido em {formatarDataBR(payVencimento)})
                   </div>
                 )}
 
@@ -1547,23 +1876,27 @@ export default function AdminPanel({
                     value={payObservacoes}
                     onChange={(e) => setPayObservacoes(e.target.value)}
                     className="w-full bg-zinc-950 border border-zinc-855 p-2 rounded-lg text-white font-mono text-[11px]"
-                    placeholder="Ex: Pagador responsável tio do aluno, acréscimos, etc..."
+                    placeholder="Ex: Pagador responsável tio do aluno, pagamento antecipado, etc..."
                   />
                 </div>
 
                 <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
                   <button
                     type="button"
-                    onClick={() => setShowPayForm(false)}
-                    className="px-4 py-2 border border-zinc-800 text-zinc-400 rounded-lg text-xs"
+                    onClick={() => {
+                      setShowPayForm(false);
+                      setEditingPayId(null);
+                      setPayErrorMsg(null);
+                    }}
+                    className="px-4 py-2 border border-zinc-800 text-zinc-400 rounded-lg text-xs cursor-pointer"
                   >
                     Cancelar
                   </button>
                   <button
                     type="submit"
-                    className="px-5 py-2 bg-amber-500 hover:bg-amber-600 font-bold text-zinc-950 rounded-lg text-xs"
+                    className="px-5 py-2 bg-amber-500 hover:bg-amber-600 font-bold text-zinc-950 rounded-lg text-xs cursor-pointer"
                   >
-                    Salvar Cobrança
+                    {editingPayId ? "Salvar Alterações" : "Salvar Cobrança"}
                   </button>
                 </div>
               </form>
@@ -1574,21 +1907,30 @@ export default function AdminPanel({
           {activeRole === "ADMIN" && (
             <div className="bg-zinc-900 border border-zinc-855 p-5 rounded-2xl space-y-4 text-left font-sans max-w-3xl">
               <span className="text-[10px] text-amber-500 font-bold font-mono uppercase block tracking-wider">📦 Cobrança Automática em Lote</span>
-              <p className="text-xs text-zinc-400">Gera faturamento de mensalidades em massa para todos os alunos ativos que ainda não possuam mensalidade criada para o período.</p>
+              <p className="text-xs text-zinc-400">
+                Gera faturamento para todos os alunos ativos não-isentos respeitando mensalidade, desconto familiar cadastrado e competência sem duplicidade.
+              </p>
               
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 <div>
                   <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Competência (MM/AAAA)</label>
                   <input
                     type="text"
-                    placeholder="Ex: 07/2026"
+                    placeholder="Ex: 01/2027"
                     value={bulkCompetencia}
-                    onChange={(e) => setBulkCompetencia(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setBulkCompetencia(val);
+                      const norm = normalizarCompetencia(val);
+                      if (/^\d{2}\/\d{4}$/.test(norm) && !bulkVencimento) {
+                        setBulkVencimento(calcularVencimentoPorCompetencia(norm, config.diaVencimentoPadrao || 5));
+                      }
+                    }}
                     className="w-full bg-zinc-950 border border-zinc-850 p-2 rounded-lg text-white font-mono text-[11px]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Data de Vencimento Padrão</label>
+                  <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Data de Vencimento Fixa</label>
                   <input
                     type="date"
                     value={bulkVencimento}
@@ -1597,7 +1939,7 @@ export default function AdminPanel({
                   />
                 </div>
                 <div>
-                  <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Valor Geral Padrão R$</label>
+                  <label className="block text-[10px] uppercase font-mono font-bold text-zinc-500 mb-1">Valor Padrão R$ (fallback)</label>
                   <input
                     type="number"
                     value={bulkValor}
@@ -1610,20 +1952,28 @@ export default function AdminPanel({
               <div className="flex justify-end">
                 <button
                   type="button"
+                  disabled={isGeneratingBulk}
                   onClick={async () => {
-                    if (!bulkCompetencia || !bulkVencimento || bulkValor <= 0) {
-                      alert("Por favor, preencha todos os campos do faturamento em lote.");
+                    const compNorm = normalizarCompetencia(bulkCompetencia);
+                    const vencNorm = normalizarDataIso(bulkVencimento);
+                    if (!compNorm || !/^\d{2}\/\d{4}$/.test(compNorm) || !vencNorm || bulkValor <= 0) {
+                      alert("Preencha competência (MM/AAAA), data de vencimento fixa e valor padrão válidos.");
                       return;
                     }
-                    if (confirm(`Confirma a geração em lote de faturas para a competência ${bulkCompetencia}? Alunos ativos receberão suas respectivas cobranças.`)) {
+                    if (confirm(`Confirma a geração em lote para a competência ${compNorm} com vencimento fixo em ${formatarDataBR(vencNorm)}?`)) {
                       if (onGenerateMensalidadesLote) {
-                        await onGenerateMensalidadesLote(bulkCompetencia, bulkVencimento, bulkValor);
+                        setIsGeneratingBulk(true);
+                        try {
+                          await onGenerateMensalidadesLote(compNorm, vencNorm, bulkValor);
+                        } finally {
+                          setIsGeneratingBulk(false);
+                        }
                       }
                     }
                   }}
-                  className="px-5 py-2.5 bg-red-900 hover:bg-red-800 text-white font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer"
+                  className="px-5 py-2.5 bg-red-900 hover:bg-red-800 disabled:opacity-50 text-white font-black text-xs uppercase tracking-wider rounded-xl cursor-pointer"
                 >
-                  Confirmar Faturamento em Lote
+                  {isGeneratingBulk ? "Gerando lote..." : "Confirmar Faturamento em Lote"}
                 </button>
               </div>
             </div>
@@ -1631,45 +1981,40 @@ export default function AdminPanel({
 
           {/* Quick Metrics Dashboard of current pagamentos list */}
           {(() => {
+            const hojeSp = getDataHojeSaoPaulo();
             const totalPagoVal = pagamentos
-              .filter(p => p.status === "PAGO" || p.status === "Pago" || p.status === "EM DIA")
-              .reduce((a, b) => a + (b.valor || 0), 0);
+              .filter(p => isMensalidadePaga(p))
+              .reduce((a, b) => a + obterValorPago(b), 0);
             
             const totalPendenteVal = pagamentos
-              .filter(p => p.status === "PENDENTE" || p.status === "Pendente")
-              .reduce((a, b) => a + (b.valor || 0), 0);
+              .filter(p => !isMensalidadePaga(p) && !isMensalidadeIsenta(p) && !isMensalidadeVencida(p, hojeSp))
+              .reduce((a, b) => a + obterValorPrevisto(b), 0);
 
-            const totalVencidoVal = pagamentos
-              .filter(p => p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado")
-              .reduce((a, b) => a + (b.valor || 0), 0);
-
-            const inadimplentesCount = new Set(
-              pagamentos
-                .filter(p => p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado")
-                .map(p => p.alunoId)
-            ).size;
+            const vencidasList = pagamentos.filter(p => isMensalidadeVencida(p, hojeSp));
+            const totalVencidoVal = vencidasList.reduce((a, b) => a + obterValorPrevisto(b), 0);
+            const inadimplentesCount = new Set(vencidasList.map(p => p.alunoId)).size;
 
             return (
               <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
                 <div className="bg-zinc-900 border border-zinc-850 p-4 rounded-xl text-left">
                   <span className="text-[9px] font-mono font-bold text-zinc-500 uppercase">Total Recebido</span>
                   <div className="text-xl font-black text-emerald-450 font-mono mt-1">R$ {totalPagoVal.toFixed(2)}</div>
-                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Faturamento realizado</span>
+                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Soma pelo valor efetivamente pago</span>
                 </div>
                 <div className="bg-zinc-900 border border-zinc-850 p-4 rounded-xl text-left">
-                  <span className="text-[9px] font-mono font-bold text-zinc-500 uppercase">Total Pendente</span>
+                  <span className="text-[9px] font-mono font-bold text-zinc-500 uppercase">A Vencer / Pendente</span>
                   <div className="text-xl font-black text-amber-500 font-mono mt-1">R$ {totalPendenteVal.toFixed(2)}</div>
-                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Faturas aguardando</span>
+                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Faturas aguardando pagamento</span>
                 </div>
                 <div className="bg-zinc-900 border border-zinc-850 p-4 rounded-xl text-left">
-                  <span className="text-[9px] font-mono font-bold text-zinc-500 uppercase">Total Inadimplente</span>
+                  <span className="text-[9px] font-mono font-bold text-zinc-500 uppercase">Total Vencido</span>
                   <div className="text-xl font-black text-red-500 font-mono mt-1">R$ {totalVencidoVal.toFixed(2)}</div>
-                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Faturas vencidas</span>
+                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Não pagas após o vencimento</span>
                 </div>
                 <div className="bg-zinc-900 border border-zinc-850 p-4 rounded-xl text-left">
                   <span className="text-[9px] font-mono font-bold text-zinc-500 uppercase">Inadimplentes Ativos</span>
                   <div className="text-xl font-black text-zinc-100 font-mono mt-1">{inadimplentesCount} Alunos</div>
-                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Com faturas pendentes atrasadas</span>
+                  <span className="text-[9px] text-zinc-550 italic mt-0.5">Com mensalidades vencidas</span>
                 </div>
               </div>
             );
@@ -1677,14 +2022,30 @@ export default function AdminPanel({
 
           {/* List of billings */}
           <div className="space-y-4">
-            <div className="flex gap-2 bg-zinc-900/30 p-2.5 rounded-xl border border-zinc-800">
+            <div className="flex flex-col sm:flex-row gap-2 bg-zinc-900/30 p-2.5 rounded-xl border border-zinc-800">
               <input
                 type="text"
-                placeholder="🔍 Filtrar faturas por nome de aluno..."
+                placeholder="🔍 Filtrar por aluno ou competência (ex: 01/2027)..."
                 value={searchTermFinanceiro}
                 onChange={(e) => setSearchTermFinanceiro(e.target.value)}
                 className="w-full bg-zinc-950 border border-zinc-800 p-2 rounded-lg text-white font-mono text-[11px]"
               />
+              <div className="flex gap-1.5 shrink-0">
+                {(["TODAS", "PENDENTES", "VENCIDAS", "PAGAS"] as const).map(f => (
+                  <button
+                    key={f}
+                    type="button"
+                    onClick={() => setFiltroSituacaoFinanceiro(f)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[10px] font-mono font-bold cursor-pointer border ${
+                      filtroSituacaoFinanceiro === f
+                        ? "bg-red-850 border-red-700 text-white"
+                        : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white"
+                    }`}
+                  >
+                    {f}
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="overflow-x-auto bg-zinc-900 border border-zinc-805 rounded-xl">
@@ -1692,79 +2053,140 @@ export default function AdminPanel({
                 <thead>
                   <tr className="bg-zinc-950 font-mono text-[10px] text-zinc-450 uppercase border-b border-zinc-800">
                     <th className="p-3">Aluno</th>
-                    <th className="p-3">Referência</th>
-                    <th className="p-3">Vencimento</th>
-                    <th className="p-3">Valor</th>
-                    <th className="p-3">Status</th>
+                    <th className="p-3">Competência</th>
+                    <th className="p-3">Vencimento Orig.</th>
+                    <th className="p-3">Previsto</th>
                     <th className="p-3">Data Pgto</th>
+                    <th className="p-3">Pago</th>
+                    <th className="p-3">Situação</th>
                     <th className="p-3">Modo</th>
                     <th className="p-3 text-right">Ações</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-zinc-850 text-zinc-300">
-                  {pagamentos
-                    .filter(p => {
-                      const name = p.alunoNome || "";
-                      return name.toLowerCase().includes((searchTermFinanceiro || "").toLowerCase());
-                    })
-                    .map(p => {
-                      const isPago = p.status === "PAGO" || p.status === "Pago" || p.status === "EM DIA";
-                      const isVencido = p.status === "VENCIDO" || p.status === "Vencido" || p.status === "ATRASADO" || p.status === "Atrasado";
-                      
+                  {(() => {
+                    const hojeSp = getDataHojeSaoPaulo();
+                    const filtrados = pagamentos
+                      .filter(p => {
+                        const q = (searchTermFinanceiro || "").trim().toLowerCase();
+                        if (!q) return true;
+                        const name = (p.alunoNome || "").toLowerCase();
+                        const comp = obterCompetencia(p).toLowerCase();
+                        return name.includes(q) || comp.includes(q);
+                      })
+                      .filter(p => {
+                        if (filtroSituacaoFinanceiro === "TODAS") return true;
+                        const info = classificarSituacaoMensalidade(p, hojeSp);
+                        if (filtroSituacaoFinanceiro === "PAGAS") return info.isPago;
+                        if (filtroSituacaoFinanceiro === "VENCIDAS") return info.isVencida;
+                        return info.isPendente;
+                      })
+                      .sort((a, b) => obterDataVencimento(b).localeCompare(obterDataVencimento(a)));
+
+                    if (filtrados.length === 0) {
+                      return (
+                        <tr>
+                          <td colSpan={9} className="p-6 text-center text-zinc-500 text-xs font-mono">
+                            Nenhuma mensalidade encontrada para os filtros atuais.
+                          </td>
+                        </tr>
+                      );
+                    }
+
+                    return filtrados.map(p => {
+                      const info = classificarSituacaoMensalidade(p, hojeSp);
+                      const comp = obterCompetencia(p);
+                      const venc = obterDataVencimento(p);
+                      const pgto = obterDataPagamento(p);
+                      const valPrev = obterValorPrevisto(p);
+                      const valPago = obterValorPago(p);
+
                       return (
                         <tr key={p.id} className="hover:bg-zinc-900/60 font-sans">
-                          <td className="p-3 font-bold text-white">{p.alunoNome || "Id: " + p.alunoId}</td>
-                          <td className="p-3 font-mono">{p.competencia || p.referencia}</td>
-                          <td className="p-3 font-mono">{p.vencimento}</td>
-                          <td className="p-3 font-mono text-zinc-100">R$ {p.valor.toFixed(2)}</td>
+                          <td className="p-3 font-bold text-white">
+                            <div>{p.alunoNome || "Id: " + p.alunoId}</div>
+                            {info.inconsistencias.length > 0 && (
+                              <span
+                                title={info.inconsistencias.join(" | ")}
+                                className="inline-flex items-center gap-1 text-[9px] font-mono text-amber-400 mt-0.5"
+                              >
+                                <AlertCircle className="w-3 h-3" />
+                                Histórico incompleto ({info.inconsistencias[0]})
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3 font-mono">{comp || <span className="text-amber-500">Não inf.</span>}</td>
+                          <td className="p-3 font-mono">{venc ? formatarDataBR(venc) : <span className="text-amber-500">Não inf.</span>}</td>
+                          <td className="p-3 font-mono text-zinc-200">R$ {valPrev.toFixed(2)}</td>
+                          <td className="p-3 font-mono">{pgto ? formatarDataBR(pgto) : "-"}</td>
+                          <td className="p-3 font-mono text-emerald-400">
+                            {info.isPago ? `R$ ${valPago.toFixed(2)}` : "-"}
+                          </td>
                           <td className="p-3">
-                            <span className={`px-2 py-0.5 rounded text-[8px] font-black tracking-widest ${
-                              isPago
+                            <span className={`px-2 py-0.5 rounded text-[9px] font-black tracking-wide inline-block ${
+                              info.codigo === "PAGO_ANTECIPADO"
+                                ? "bg-teal-950 text-teal-300 border border-teal-800/60"
+                                : info.isPago
                                 ? "bg-emerald-950 text-emerald-450 border border-emerald-900/40"
-                                : isVencido
-                                ? "bg-red-955 text-red-500 border border-red-900/40 animate-pulse"
-                                : "bg-amber-955 text-amber-500 border border-amber-900/40"
+                                : info.isVencida
+                                ? "bg-red-955 text-red-400 border border-red-900/40"
+                                : info.isIsento
+                                ? "bg-zinc-900 text-zinc-400 border border-zinc-700"
+                                : "bg-amber-955 text-amber-400 border border-amber-900/40"
                             }`}>
-                              {(p.status || "PENDENTE").toUpperCase()}
+                              {info.label}
                             </span>
                           </td>
-                          <td className="p-3 font-mono">{p.dataPagamento || "-"}</td>
                           <td className="p-3 text-zinc-400">{p.formaPagamento || p.metodo || "-"}</td>
                           <td className="p-3 text-right">
-                            <div className="flex justify-end gap-1.5">
-                              {!isPago && (
+                            <div className="flex justify-end gap-1.5 flex-wrap">
+                              {!info.isPago && !info.isIsento && (
                                 <button
                                   type="button"
-                                  onClick={async () => {
-                                    const mode = prompt("Qual a forma de pagamento? (PIX, Dinheiro, Cartão...)", "PIX");
-                                    if (mode === null) return;
-                                    const upd: Pagamento = {
-                                      ...p,
-                                      status: "PAGO",
-                                      dataPagamento: new Date().toISOString().split("T")[0],
-                                      formaPagamento: mode || "PIX"
-                                    };
-                                    if (onSaveMensalidade) {
-                                      await onSaveMensalidade(upd);
-                                      alert("Mensalidade marcada como PAGA!");
-                                    }
+                                  onClick={() => {
+                                    setBaixaTarget(p);
+                                    setBaixaDataPagamento(getDataHojeSaoPaulo());
+                                    setBaixaValorPago(valPrev);
+                                    setBaixaFormaPagamento(p.formaPagamento || "PIX");
+                                    setBaixaObservacoes(p.observacoes || "");
                                   }}
-                                  className="px-2 py-1 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-450 text-[10px] font-bold rounded-lg"
+                                  className="px-2 py-1 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-450 text-[10px] font-bold rounded-lg cursor-pointer"
                                 >
-                                  Marcar Paga
+                                  Registrar Pagamento
                                 </button>
                               )}
-                              {!isPago && !isVencido && (
+                              {activeRole === "ADMIN" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setEditingPayId(p.id);
+                                    setPayAlunoId(p.alunoId);
+                                    setPayCompetencia(comp);
+                                    setPayVencimento(venc);
+                                    setPayValor(valPrev);
+                                    setPayValorPago(valPago || valPrev);
+                                    setPayStatus(info.isPago ? "PAGO" : info.isVencida ? "VENCIDO" : "PENDENTE");
+                                    setPayDataPagamento(pgto || getDataHojeSaoPaulo());
+                                    setPayFormaPagamento(p.formaPagamento || p.metodo || "PIX");
+                                    setPayObservacoes(p.observacoes || "");
+                                    setPayErrorMsg(null);
+                                    setShowPayForm(true);
+                                  }}
+                                  className="px-2 py-1 bg-zinc-950 hover:bg-zinc-800 text-amber-400 text-[10px] font-bold rounded-lg border border-zinc-800 cursor-pointer"
+                                >
+                                  Editar
+                                </button>
+                              )}
+                              {!info.isPago && !info.isVencida && !info.isIsento && (
                                 <button
                                   type="button"
                                   onClick={async () => {
-                                    const upd: Pagamento = { ...p, status: "VENCIDO" };
+                                    const upd: Pagamento = { ...p, status: "VENCIDO", situacaoDetalhada: "Vencida" };
                                     if (onSaveMensalidade) {
                                       await onSaveMensalidade(upd);
-                                      alert("Mensalidade marcada como VENCIDA!");
                                     }
                                   }}
-                                  className="px-2 py-1 bg-red-950/80 hover:bg-red-900 text-red-400 text-[10px] font-bold rounded-lg"
+                                  className="px-2 py-1 bg-red-950/80 hover:bg-red-900 text-red-400 text-[10px] font-bold rounded-lg cursor-pointer"
                                 >
                                   Vencida
                                 </button>
@@ -1780,7 +2202,7 @@ export default function AdminPanel({
                                       }
                                     }
                                   }}
-                                  className="px-2 py-1 bg-zinc-950 hover:bg-zinc-900 text-zinc-550 hover:text-red-500 text-[10px] rounded-lg border border-zinc-850"
+                                  className="px-2 py-1 bg-zinc-950 hover:bg-zinc-900 text-zinc-550 hover:text-red-500 text-[10px] rounded-lg border border-zinc-850 cursor-pointer"
                                 >
                                   Cancelar
                                 </button>
@@ -1789,7 +2211,8 @@ export default function AdminPanel({
                           </td>
                         </tr>
                       );
-                    })}
+                    });
+                  })()}
                 </tbody>
               </table>
             </div>
@@ -2500,24 +2923,27 @@ export default function AdminPanel({
                     type="button"
                     onClick={() => {
                       if (pagamentos.length === 0) return alert("Nenhum faturamento.");
-                      const headers = ["ID", "Aluno ID", "Aluno Nome", "Competencia", "Vencimento", "Valor", "Status", "Pagamento Data", "Forma"];
+                      const headers = ["ID", "Aluno ID", "Aluno Nome", "Competencia", "Vencimento Original", "Valor Previsto", "Status", "Situacao Detalhada", "Data Pagamento", "Valor Pago", "Forma"];
+                      const hojeSp = getDataHojeSaoPaulo();
                       const rows = pagamentos.map(p => [
                         p.id,
                         p.alunoId,
                         p.alunoNome || "",
-                        p.competencia || p.referencia || "",
-                        p.vencimento,
-                        p.valor,
+                        obterCompetencia(p),
+                        obterDataVencimento(p),
+                        obterValorPrevisto(p).toFixed(2),
                         p.status,
-                        p.dataPagamento || "",
-                        p.formaPagamento || ""
+                        classificarSituacaoMensalidade(p, hojeSp).label,
+                        obterDataPagamento(p),
+                        isMensalidadePaga(p) ? obterValorPago(p).toFixed(2) : "",
+                        p.formaPagamento || p.metodo || ""
                       ]);
                       const csvContent = "data:text/csv;charset=utf-8,\uFEFF" 
                         + [headers.join(";"), ...rows.map(e => e.map(val => `"${String(val).replace(/"/g, '""')}"`).join(";"))].join("\n");
                       const encodedUri = encodeURI(csvContent);
                       const link = document.createElement("a");
                       link.href = encodedUri;
-                      link.download = `backup_financeiro_${new Date().toISOString().split("T")[0]}.csv`;
+                      link.download = `backup_financeiro_${getDataHojeSaoPaulo()}.csv`;
                       link.click();
                     }}
                     className="w-full text-center py-2 bg-zinc-900 hover:bg-zinc-850 text-white text-xs font-bold uppercase rounded-lg border border-zinc-800 cursor-pointer"
@@ -2570,6 +2996,21 @@ export default function AdminPanel({
                       className="p-2 rounded bg-zinc-900 border border-zinc-800 text-xs text-amber-400 font-bold font-mono w-24 focus:outline-none"
                     />
                     <span className="text-xs text-zinc-500">R$ deduzidos para grupo familiar</span>
+                  </div>
+                </div>
+
+                <div className="space-y-2 pt-1 border-t border-zinc-900">
+                  <label className="text-[11px] text-zinc-300 block">Dia de Vencimento Padrão das Mensalidades</label>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      max={28}
+                      value={configDiaVencimento}
+                      onChange={(e) => setConfigDiaVencimento(Number(e.target.value))}
+                      className="p-2 rounded bg-zinc-900 border border-zinc-800 text-xs text-amber-400 font-bold font-mono w-24 focus:outline-none"
+                    />
+                    <span className="text-xs text-zinc-500">Dia fixo de referência por competência (ex: dia 5)</span>
                   </div>
                 </div>
               </div>

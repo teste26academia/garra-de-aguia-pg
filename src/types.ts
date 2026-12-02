@@ -41,6 +41,7 @@ export interface Aluno {
   mensalidade?: number;
   descontoFamiliaTipo?: "percentual" | "fixo" | "nenhum";
   descontoFamiliaValor?: number;
+  diaVencimento?: number;
 }
 
 export interface Turma {
@@ -64,6 +65,34 @@ export interface Instrutor {
   observacoes: string;
 }
 
+export interface HistoricoCorrecaoPresenca {
+  id: string;
+  timestamp: string; // ISO string
+  dataHoraFormatada: string; // Formato legível pt-BR
+  corrigidoPorUid: string;
+  corrigidoPorNome: string;
+  corrigidoPorRole: string;
+
+  // Identificação do aluno
+  alunoId: string;
+  alunoNome: string;
+  matricula?: string;
+
+  // Valores Anteriores e Novos
+  dataAnterior: string;
+  dataNova: string;
+  horarioAnterior?: string;
+  horarioNovo?: string;
+  turmaIdAnterior?: string;
+  turmaIdNova?: string;
+  modalidadeAnterior?: string;
+  modalidadeNova?: string;
+
+  // Observações e Tipo de Ação
+  observacao?: string;
+  acao: "CORRECAO" | "CORRECAO_E_APROVACAO" | "APROVACAO_DIRETA";
+}
+
 export interface Presenca {
   id: string;
   alunoId: string;
@@ -72,12 +101,26 @@ export interface Presenca {
   horario?: string; // Ex: "15:00 às 16:00"
   status: "PENDING" | "APPROVED" | "REJECTED" | "Presente" | "Faltou" | "Justificado";
   confirmadoPor?: string;
+  aprovadoEm?: string;
 
   // Compatibility fields for legacy views
   turmaId?: string;
   alunoNome?: string;
   observacao?: string;
   solicitadoPorAluno?: boolean;
+  createdAt?: string; // Data e horário em que o aluno fez a solicitação no celular (ISO)
+  horaSolicitacao?: string; // Horário formatado da solicitação no celular (Ex: "12:35")
+
+  // Preservação do Histórico Original (Imutáveis após criação do check-in)
+  dataOriginal?: string;
+  horarioOriginal?: string;
+  turmaIdOriginal?: string;
+  modalidadeOriginal?: string;
+
+  // Auditoria e Histórico de Correções
+  historicoCorrecoes?: HistoricoCorrecaoPresenca[];
+  ultimaModificacaoEm?: string; // ISO
+  ultimaModificacaoPor?: string;
 }
 
 export interface GlobalConfigs {
@@ -87,6 +130,7 @@ export interface GlobalConfigs {
   avisoMural: string;
   contatoSuporte: string;
   enderecoAcademia: string;
+  diaVencimentoPadrao?: number;
 }
 
 export interface HistoricoGraduacao {
@@ -113,20 +157,23 @@ export interface HistoricoGraduacao {
 export interface Pagamento {
   id: string;
   alunoId: string;
-  referencia: string; // "06/2026"
-  competencia?: string; // "06/2026" - Nova especificação
-  vencimento: string; // YYYY-MM-DD
+  referencia: string; // "01/2027"
+  competencia?: string; // "01/2027" - mês das aulas a que se refere
+  vencimento: string; // YYYY-MM-DD - data originalmente prevista
   valor: number;
   desconto?: number;
   valorFinal: number;
-  status: "EM DIA" | "PENDENTE" | "ATRASADO" | "ISENTO" | "Pago" | "Pendente" | "Atrasado" | "PENDENTE" | "PAGO" | "VENCIDO" | "Vencido";
-  dataPagamento?: string;
-  formaPagamento?: string; // Nova especificação
-  observacoes?: string; // Nova especificação
+  valorPrevisto?: number; // Valor originalmente previsto (separado do valorPago)
+  valorPago?: number; // Valor efetivamente recebido na baixa
+  status: "EM DIA" | "PENDENTE" | "ATRASADO" | "ISENTO" | "Pago" | "Pendente" | "Atrasado" | "PAGO" | "VENCIDO" | "Vencido" | "Pago antecipadamente" | "Pago no vencimento" | "Pago em atraso";
+  situacaoDetalhada?: string; // Ex: "Pago antecipadamente", "Pago no vencimento", "Pago em atraso", "Pendente", "Vencida"
+  dataPagamento?: string; // Data real em que o pagamento foi recebido (YYYY-MM-DD)
+  formaPagamento?: string;
+  observacoes?: string;
 
   // Compatibility fields
   alunoNome?: string;
-  dataVencimento?: string;
+  dataVencimento?: string; // YYYY-MM-DD (espelho de vencimento)
   metodo?: string;
 }
 

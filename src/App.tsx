@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from "react";
-import { UserRole, Aluno, Turma, Instrutor, Presenca, HistoricoGraduacao, Pagamento, GlobalConfigs, Exame, Produto, Venda, Familia, AlunoModalidade, GraduacoesConfig } from "./types";
+import { UserRole, Aluno, Turma, Instrutor, Presenca, HistoricoCorrecaoPresenca, HistoricoGraduacao, Pagamento, GlobalConfigs, Exame, Produto, Venda, Familia, AlunoModalidade, GraduacoesConfig } from "./types";
 import {
   INITIAL_ALUNOS,
   INITIAL_TURMAS,
@@ -13,14 +13,35 @@ import FichaAlunoModal from "./components/FichaAlunoModal";
 import InstructorPanel from "./components/InstructorPanel";
 import StudentPanel from "./components/StudentPanel";
 import DocumentationView from "./components/DocumentationView";
-import { Dashboard } from "./components/Dashboard";
+import { Dashboard, AppTabId } from "./components/Dashboard";
 import { Alunos } from "./components/Alunos";
 import { Presencas } from "./components/Presencas";
+import { AulasGradeChamada, RegistrarPresencaAulaPayload } from "./components/AulasGradeChamada";
+import {
+  buscarPresencaNaAula,
+  extrairModalidadeLimpa,
+  isPresencaPendente,
+} from "./utils/frequenciaSemanal";
+import {
+  buscarMensalidadeDuplicada,
+  calcularCompetenciaEVencimentoMatricula,
+  calcularValorLiquidoAluno,
+  getDataHojeSaoPaulo,
+  isMensalidadeIsenta,
+  isMensalidadePaga,
+  normalizarCompetencia,
+  normalizarDataIso,
+  obterCompetencia,
+  obterDataVencimento,
+  obterValorPrevisto,
+  prepararBaixaPagamento,
+  prepararMensalidadeParaSalvar,
+} from "./utils/financeiroMensalidades";
 import { Relatorios } from "./components/Relatorios";
 import { Configuracoes } from "./components/Configuracoes";
 import { Perfil } from "./components/Perfil";
 import { BrasaoOficial, EagleClawLogo } from "./components/BrasaoOficial";
-import { Shield, GraduationCap, User, BookOpen, Sparkles, RefreshCw, LogIn, Lock, Users, Info, Menu as MenuIcon, Bell, Smartphone, Plus, Search, ChevronRight, CreditCard, Award, FileText, CheckCircle2, Trash2, Calendar, ClipboardList, HelpCircle, XCircle, LogOut, ArrowRight, Eye, EyeOff, Activity, Settings, UserPlus, Flame, MapPin, Share2, Clock } from "lucide-react";
+import { Shield, GraduationCap, User, BookOpen, Sparkles, RefreshCw, LogIn, Lock, Users, Info, Menu as MenuIcon, Bell, Smartphone, Plus, Search, ChevronRight, CreditCard, Award, FileText, CheckCircle2, Trash2, Calendar, ClipboardList, HelpCircle, XCircle, LogOut, ArrowRight, Eye, EyeOff, Activity, Settings, UserPlus, Flame, MapPin, Share2, Clock, CalendarDays, Trophy, DollarSign, Megaphone, ArrowLeft } from "lucide-react";
 import { useAuth } from "./context/AuthContext";
 import { db, handleFirestoreError, OperationType } from "./firebase";
 import { 
@@ -33,7 +54,8 @@ import {
   query, 
   where,
   getDoc,
-  getDocs
+  getDocs,
+  runTransaction
 } from "firebase/firestore";
 
 const KUNG_FU_GRADUATIONS = [
@@ -148,7 +170,7 @@ export default function App() {
   // Current active viewport role (can be navigated dynamically)
   const [activeRole, setActiveRole] = useState<UserRole>(UserRole.ADMIN);
   const [showDocs, setShowDocs] = useState<boolean>(false); // set default doc view to false for high-fidelity clean app screen!
-  const [activeBottomTab, setActiveBottomTab] = useState<"inicio" | "alunos" | "presencas" | "relatorios" | "menu">("inicio");
+  const [activeBottomTab, setActiveBottomTab] = useState<AppTabId>("inicio");
   const [sideDrawerOpen, setSideDrawerOpen] = useState<boolean>(false);
   const [pwaModalOpen, setPwaModalOpen] = useState<boolean>(false);
   const [showPassword, setShowPassword] = useState<boolean>(false);
@@ -786,27 +808,39 @@ export default function App() {
       await setDoc(doc(db, "alunos", newId), newAluno);
       await syncStudentModalitiesRecords(newId, newAlunoData);
 
-      // Automatically generate first invoice honoring net family discount calculation!
-      const discountVal = newAluno.descontoFamiliaTipo === "percentual"
-        ? (newAluno.mensalidade || 160) - ((newAluno.mensalidade || 160) * ((newAluno.descontoFamiliaValor || 0) / 100))
-        : newAluno.descontoFamiliaTipo === "fixo"
-          ? Math.max(0, (newAluno.mensalidade || 160) - (newAluno.descontoFamiliaValor || 0))
-          : (newAluno.mensalidade || 160);
+      // Automatically generate first invoice honoring net family discount & fixed due-date rule (never today + 30d)!
+      if (newAluno.statusFinanceiro !== "ISENTO") {
+        const { bruto, desconto, liquido } = calcularValorLiquidoAluno(
+          newAluno.mensalidade || 160,
+          newAluno.descontoFamiliaTipo || "nenhum",
+          newAluno.descontoFamiliaValor || 0
+        );
+        const { competencia: compInicial, dataVencimento: vencInicial } =
+          calcularCompetenciaEVencimentoMatricula(newAluno, config.diaVencimentoPadrao || 5);
 
-      const newPayment: Pagamento = {
-        id: `pay_${Date.now()}`,
-        alunoId: newId,
-        alunoNome: newAluno.nome,
-        valor: discountVal,
-        desconto: (newAluno.mensalidade || 160) - discountVal,
-        valorFinal: discountVal,
-        referencia: new Date().toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric" }),
-        dataVencimento: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
-        vencimento: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0],
-        status: newAluno.statusFinanceiro === "EM DIA" ? "Pago" : "Pendente"
-      };
-      
-      await setDoc(doc(db, "mensalidades", newPayment.id), newPayment);
+        const jaExiste = buscarMensalidadeDuplicada(pagamentos, newId, compInicial);
+        if (!jaExiste) {
+          const hojeSp = getDataHojeSaoPaulo();
+          const isQuitado = newAluno.statusFinanceiro === "EM DIA";
+          const newPayment = prepararMensalidadeParaSalvar({
+            id: `pay_${Date.now()}`,
+            alunoId: newId,
+            alunoNome: newAluno.nome,
+            valor: bruto,
+            desconto,
+            valorFinal: liquido,
+            valorPrevisto: liquido,
+            referencia: compInicial,
+            competencia: compInicial,
+            dataVencimento: vencInicial,
+            vencimento: vencInicial,
+            status: isQuitado ? "PAGO" : "PENDENTE",
+            ...(isQuitado ? { dataPagamento: hojeSp, valorPago: liquido, formaPagamento: "PIX" } : {})
+          });
+
+          await setDoc(doc(db, "mensalidades", newPayment.id), newPayment);
+        }
+      }
       alert("Aluno cadastrado com sucesso!");
     } catch (err) {
       console.error("handleAddAluno failed:", err);
@@ -1064,9 +1098,7 @@ export default function App() {
       const dbAlunosList = dbAlunosSnap.docs.map(d => ({ id: d.id, ...d.data() } as Aluno));
 
       let addedCount = 0;
-      const todayString = new Date().toISOString().split("T")[0];
-      const nextMonthString = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split("T")[0];
-      const currentRef = new Date().toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric" });
+      const todayString = getDataHojeSaoPaulo();
 
       for (const u of allUsers) {
         // Exclude admin role or principal administrator Decio
@@ -1121,22 +1153,28 @@ export default function App() {
             alunoId: studentId
           });
 
-          // 3. Create initial payment record (First monthly fee)
-          const paymentId = `pay_${Date.now()}_${u.id.substring(0, 4)}`;
-          const newPayment: Pagamento = {
-            id: paymentId,
-            alunoId: studentId,
-            alunoNome: newAluno.nome,
-            valor: 160,
-            desconto: 0,
-            valorFinal: 160,
-            referencia: currentRef,
-            dataVencimento: nextMonthString,
-            vencimento: nextMonthString,
-            status: "Pendente"
-          };
+          // 3. Create initial payment record respecting competence and fixed due date (never today + 30d)
+          const { competencia: compSync, dataVencimento: vencSync } =
+            calcularCompetenciaEVencimentoMatricula(newAluno, config.diaVencimentoPadrao || 5);
+          if (!buscarMensalidadeDuplicada(pagamentos, studentId, compSync)) {
+            const paymentId = `pay_${Date.now()}_${u.id.substring(0, 4)}`;
+            const newPayment = prepararMensalidadeParaSalvar({
+              id: paymentId,
+              alunoId: studentId,
+              alunoNome: newAluno.nome,
+              valor: 160,
+              desconto: 0,
+              valorFinal: 160,
+              valorPrevisto: 160,
+              referencia: compSync,
+              competencia: compSync,
+              dataVencimento: vencSync,
+              vencimento: vencSync,
+              status: "PENDENTE"
+            });
 
-          await setDoc(doc(db, "mensalidades", paymentId), newPayment);
+            await setDoc(doc(db, "mensalidades", paymentId), newPayment);
+          }
 
           addedCount++;
         }
@@ -1219,12 +1257,25 @@ export default function App() {
     try {
       await updateDoc(doc(db, "alunos", id), { statusFinanceiro: novoStatus });
 
-      // Match the invoice status
-      const studentInvoice = pagamentos.find(p => p.alunoId === id && p.status !== "Pago");
+      // Match only unpaid & non-exempt invoice (preserving already-paid records and original due dates)
+      const studentInvoice = [...pagamentos]
+        .filter(p => p.alunoId === id && !isMensalidadePaga(p) && !isMensalidadeIsenta(p))
+        .sort((a, b) => obterDataVencimento(a).localeCompare(obterDataVencimento(b)))[0];
+
       if (studentInvoice) {
-        await updateDoc(doc(db, "mensalidades", studentInvoice.id), {
-          status: novoStatus === "Em Dia" ? "Pago" : novoStatus
-        });
+        if (novoStatus === "Em Dia") {
+          const baixada = prepararBaixaPagamento(studentInvoice, {
+            dataPagamento: getDataHojeSaoPaulo(),
+            valorPago: obterValorPrevisto(studentInvoice),
+            formaPagamento: studentInvoice.formaPagamento || "PIX"
+          });
+          await setDoc(doc(db, "mensalidades", studentInvoice.id), baixada);
+        } else {
+          await updateDoc(doc(db, "mensalidades", studentInvoice.id), {
+            status: novoStatus === "Atrasado" ? "VENCIDO" : "PENDENTE",
+            situacaoDetalhada: novoStatus === "Atrasado" ? "Vencida" : "Pendente"
+          });
+        }
       }
     } catch (err) {
       console.error("handleUpdateStatusFinanceiro failed:", err);
@@ -1250,6 +1301,159 @@ export default function App() {
         alert("Erro ao registrar presença no Firestore: " + e.message);
       }
     }
+  };
+
+  // 4.1. CHAMADA INTELIGENTE (Transação atômica no Firestore com prevenção estrita de duplicidade)
+  const handleRegistrarPresencaAula = async ({
+    aluno,
+    turma,
+    data,
+    status,
+    observacao = "",
+  }: RegistrarPresencaAulaPayload): Promise<{ alreadyExists?: boolean; message?: string }> => {
+    if (activeRole === "ALUNO") {
+      throw new Error("Acesso negado: Usuários do perfil Aluno não podem registrar chamada.");
+    }
+
+    const modalidadeLimpa = extrairModalidadeLimpa(turma);
+    const horarioAula = turma.horario || "15:00 - 16:00";
+
+    const existenteMemoria = buscarPresencaNaAula(aluno.id, data, turma, presencas);
+    if (existenteMemoria && !isPresencaPendente(existenteMemoria.status)) {
+      return {
+        alreadyExists: true,
+        message: `O aluno ${aluno.nome} já possui presença registrada (${existenteMemoria.status}) nesta aula.`,
+      };
+    }
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dataHoraFormatada = now.toLocaleString("pt-BR");
+    const responsavelNome = userProfile?.nome || user?.email || "Instrutor";
+    const responsavelUid = user?.uid || "";
+    const responsavelRole = activeRole || userProfile?.role || "INSTRUTOR";
+
+    // Se existir check-in pendente do aluno para a mesma aula, atualiza o mesmo documento atomicamente
+    if (existenteMemoria && isPresencaPendente(existenteMemoria.status)) {
+      const presRef = doc(db, "presencas", existenteMemoria.id);
+      let jaResolvida = false;
+
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(presRef);
+        if (!snap.exists()) {
+          throw new Error("Solicitação de presença não encontrada no Firestore.");
+        }
+        const current = snap.data() as Presenca;
+        if (!isPresencaPendente(current.status)) {
+          jaResolvida = true;
+          return;
+        }
+
+        const novoStatus = status === "Presente" ? "APPROVED" : status;
+        const histItem: HistoricoCorrecaoPresenca = {
+          id: `hist_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+          timestamp: nowIso,
+          dataHoraFormatada,
+          corrigidoPorUid: responsavelUid,
+          corrigidoPorNome: responsavelNome,
+          corrigidoPorRole: responsavelRole,
+          alunoId: current.alunoId,
+          alunoNome: current.alunoNome || aluno.nome,
+          matricula: aluno.matricula || "",
+          dataAnterior: current.data,
+          dataNova: current.data,
+          horarioAnterior: current.horario || "",
+          horarioNovo: current.horario || horarioAula,
+          turmaIdAnterior: current.turmaId || "",
+          turmaIdNova: current.turmaId || turma.id,
+          modalidadeAnterior: current.modalidade || "",
+          modalidadeNova: current.modalidade || modalidadeLimpa,
+          observacao:
+            status === "Presente"
+              ? "Check-in do aluno aprovado na Chamada de Presença."
+              : `Check-in atualizado para "${status}" na Chamada de Presença.`,
+          acao: status === "Presente" ? "APROVACAO_DIRETA" : "CORRECAO",
+        };
+        const histPrev = Array.isArray(current.historicoCorrecoes) ? current.historicoCorrecoes : [];
+
+        const updatePayload: any = {
+          status: novoStatus,
+          confirmadoPor: responsavelNome,
+          dataOriginal: current.dataOriginal || current.data,
+          horarioOriginal: current.horarioOriginal || current.horario || horarioAula,
+          turmaIdOriginal: current.turmaIdOriginal || current.turmaId || turma.id,
+          modalidadeOriginal: current.modalidadeOriginal || current.modalidade || modalidadeLimpa,
+          ultimaModificacaoEm: nowIso,
+          ultimaModificacaoPor: responsavelNome,
+          historicoCorrecoes: [...histPrev, histItem],
+        };
+
+        if (status === "Presente") {
+          updatePayload.aprovadoEm = nowIso;
+        }
+
+        transaction.update(presRef, updatePayload);
+      });
+
+      if (jaResolvida) {
+        return {
+          alreadyExists: true,
+          message: `O registro de ${aluno.nome} nesta aula já foi processado anteriormente.`,
+        };
+      }
+      return { alreadyExists: false };
+    }
+
+    // Novo registro atômico com chave determinística por (data, aluno, turma)
+    const targetId = `p_inst_${data}_${aluno.id}_${turma.id}`;
+    const targetRef = doc(db, "presencas", targetId);
+    let alreadyExistsInTx = false;
+
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(targetRef);
+      if (snap.exists()) {
+        alreadyExistsInTx = true;
+        return;
+      }
+
+      const novoRegistro: Presenca = {
+        id: targetId,
+        alunoId: aluno.id,
+        alunoNome: aluno.nome,
+        turmaId: turma.id,
+        modalidade: modalidadeLimpa,
+        data,
+        horario: horarioAula,
+        status,
+        observacao,
+        solicitadoPorAluno: false,
+        confirmadoPor: responsavelNome,
+        createdAt: nowIso,
+        aprovadoEm: status === "Presente" ? nowIso : undefined,
+        dataOriginal: data,
+        horarioOriginal: horarioAula,
+        turmaIdOriginal: turma.id,
+        modalidadeOriginal: modalidadeLimpa,
+        ultimaModificacaoEm: nowIso,
+        ultimaModificacaoPor: responsavelNome,
+        historicoCorrecoes: [],
+      };
+
+      const cleanPayload = Object.fromEntries(
+        Object.entries(novoRegistro).filter(([, v]) => v !== undefined)
+      );
+
+      transaction.set(targetRef, cleanPayload);
+    });
+
+    if (alreadyExistsInTx) {
+      return {
+        alreadyExists: true,
+        message: `Já existe registro gravado no banco para ${aluno.nome} nesta aula.`,
+      };
+    }
+
+    return { alreadyExists: false };
   };
 
   // 5. EVALUATE belt promotion (Instructor scoring board mapped to Firestore)
@@ -1305,12 +1509,19 @@ export default function App() {
   // --- MÓDULOS OPERACIONAIS (FASE 4) COMPLETOS ---
   const handleSaveMensalidade = async (m: Pagamento) => {
     try {
+      const registroAnterior = m.id ? pagamentos.find(p => p.id === m.id) : undefined;
+      const compAlvo = normalizarCompetencia(m.competencia || m.referencia || (registroAnterior ? obterCompetencia(registroAnterior) : ""));
+
+      if (!registroAnterior) {
+        const duplicada = buscarMensalidadeDuplicada(pagamentos, m.alunoId, compAlvo);
+        if (duplicada) {
+          alert(`Já existe uma mensalidade registrada para ${m.alunoNome || "este aluno"} na competência ${compAlvo}. Edite o registro existente em vez de duplicar.`);
+          return;
+        }
+      }
+
       const id = m.id || `mensalidade_${Date.now()}`;
-      const finalM = { 
-        ...m, 
-        id,
-        referencia: m.competencia || m.referencia || "01/2026"
-      };
+      const finalM = prepararMensalidadeParaSalvar({ ...m, id }, registroAnterior);
       await setDoc(doc(db, "mensalidades", id), finalM);
     } catch (err: any) {
       console.error("handleSaveMensalidade failed:", err);
@@ -1329,39 +1540,85 @@ export default function App() {
 
   const handleGenerateMensalidadesLote = async (competencia: string, vencimento: string, valorPadrao: number) => {
     try {
-      const alunosAtivos = alunos.filter(a => {
-        const s = (a.status || "").toUpperCase().trim();
-        return s === "ATIVO" || s === "" || a.status === "Ativo";
-      });
-
-      if (alunosAtivos.length === 0) {
-        alert("Nenhum aluno ativo encontrado para gerar mensalidades.");
+      const compNorm = normalizarCompetencia(competencia);
+      const vencNorm = normalizarDataIso(vencimento);
+      if (!compNorm || !/^\d{2}\/\d{4}$/.test(compNorm)) {
+        alert("Competência inválida. Informe no formato MM/AAAA (ex: 01/2027).");
+        return;
+      }
+      if (!vencNorm) {
+        alert("Data de vencimento inválida.");
         return;
       }
 
-      let count = 0;
-      for (const al of alunosAtivos) {
-        const exists = pagamentos.some(p => p.alunoId === al.id && (p.competencia === competencia || p.referencia === competencia));
-        if (exists) continue;
+      const alunosAtivos = alunos.filter(a => {
+        const s = (a.status || "").toUpperCase().trim();
+        const fin = (a.statusFinanceiro || "").toUpperCase().trim();
+        return (s === "ATIVO" || s === "" || a.status === "Ativo") && fin !== "ISENTO";
+      });
 
-        const id = `mensalidade_bulk_${al.id}_${Date.now()}_${count}`;
-        const val = al.mensalidade !== undefined ? al.mensalidade : valorPadrao;
-        const newM: Pagamento = {
+      if (alunosAtivos.length === 0) {
+        alert("Nenhum aluno ativo não-isento encontrado para gerar mensalidades.");
+        return;
+      }
+
+      // Consulta ao vivo no Firestore + estado local para garantir prevenção absoluta contra duplicidades
+      const dbMensSnap = await getDocs(collection(db, "mensalidades"));
+      const dbMensList = dbMensSnap.docs.map(d => ({ id: d.id, ...d.data() } as Pagamento));
+      const todasMensalidades = [...pagamentos];
+      for (const item of dbMensList) {
+        if (!todasMensalidades.some(p => p.id === item.id)) {
+          todasMensalidades.push(item);
+        }
+      }
+
+      let count = 0;
+      let skipped = 0;
+      const geradosNestaExecucao = new Set<string>();
+
+      for (const al of alunosAtivos) {
+        if (geradosNestaExecucao.has(al.id)) {
+          skipped++;
+          continue;
+        }
+        const exists = buscarMensalidadeDuplicada(todasMensalidades, al.id, compNorm);
+        if (exists) {
+          skipped++;
+          continue;
+        }
+
+        const brutoBase = al.mensalidade !== undefined && al.mensalidade > 0 ? al.mensalidade : valorPadrao;
+        const { bruto, desconto, liquido } = calcularValorLiquidoAluno(
+          brutoBase,
+          al.descontoFamiliaTipo || "nenhum",
+          al.descontoFamiliaValor || 0
+        );
+
+        const id = `mensalidade_bulk_${al.id}_${compNorm.replace("/", "_")}`;
+        const newM = prepararMensalidadeParaSalvar({
           id,
           alunoId: al.id,
           alunoNome: al.nome,
-          referencia: competencia,
-          competencia: competencia,
-          vencimento: vencimento,
-          valor: val,
-          valorFinal: val,
+          referencia: compNorm,
+          competencia: compNorm,
+          vencimento: vencNorm,
+          dataVencimento: vencNorm,
+          valor: bruto,
+          desconto,
+          valorFinal: liquido,
+          valorPrevisto: liquido,
           status: "PENDENTE",
           observacoes: "Gerada em lote."
-        };
+        });
+
         await setDoc(doc(db, "mensalidades", id), newM);
+        geradosNestaExecucao.add(al.id);
         count++;
       }
-      alert(`${count} mensalidades foram geradas com sucesso para a competência ${competencia}!`);
+      alert(
+        `${count} mensalidades foram geradas para a competência ${compNorm} (vencimento fixo ${vencNorm.split("-").reverse().join("/")}).` +
+        (skipped > 0 ? ` ${skipped} aluno(s) já possuíam cobrança equivalente e foram ignorados.` : "")
+      );
     } catch (err: any) {
       console.error("handleGenerateMensalidadesLote failed:", err);
       alert("Erro ao gerar mensalidades em lote: " + err.message);
@@ -1442,6 +1699,11 @@ export default function App() {
       }
 
       const targetTurma = turmas.find(t => t.id === turmaId);
+      const now = new Date();
+      const horaSolicitacao = now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+      const modalidadeTreino = targetTurma?.nomeEstilo || "Kung Fu";
+      const horarioTreino = targetTurma?.horario || "15:00 - 16:00";
+
       const newPresenca: Presenca = {
         id: `pres_req_${Date.now()}`,
         turmaId,
@@ -1450,9 +1712,16 @@ export default function App() {
         data,
         status: "PENDING",
         solicitadoPorAluno: true,
-        modalidade: targetTurma?.nomeEstilo || "Kung Fu",
-        horario: targetTurma?.horario || "15:00 - 16:00",
-        confirmadoPor: ""
+        modalidade: modalidadeTreino,
+        horario: horarioTreino,
+        confirmadoPor: "",
+        createdAt: now.toISOString(),
+        horaSolicitacao,
+        dataOriginal: data,
+        horarioOriginal: horarioTreino,
+        turmaIdOriginal: turmaId,
+        modalidadeOriginal: modalidadeTreino,
+        historicoCorrecoes: []
       };
 
       await setDoc(doc(db, "presencas", newPresenca.id), newPresenca);
@@ -1463,21 +1732,191 @@ export default function App() {
       } catch (e: any) {
         alert("Erro ao solicitar presença no Firestore: " + e.message);
       }
+      throw err;
     }
   };
 
   // 8. APPROVE OR REJECT CHECKINS (Requirement 3 mapped to Firestore)
   const handleDecideCheckin = async (presId: string, status: "APPROVED" | "REJECTED") => {
+    if (activeRole === "ALUNO") {
+      alert("Acesso negado: Alunos não possuem autorização para homologar presenças.");
+      return;
+    }
     try {
-      await updateDoc(doc(db, "presencas", presId), { status });
-    } catch (err) {
+      const now = new Date();
+      const nowIso = now.toISOString();
+      const approverName = userProfile?.nome || user?.email || "Administrador";
+      const presRef = doc(db, "presencas", presId);
+
+      await runTransaction(db, async (transaction) => {
+        const snap = await transaction.get(presRef);
+        if (!snap.exists()) {
+          throw new Error("Registro de presença não encontrado no banco de dados.");
+        }
+        const current = snap.data() as Presenca;
+        const dataOriginal = current.dataOriginal || current.data;
+        const horarioOriginal = current.horarioOriginal || current.horario || "";
+        const turmaIdOriginal = current.turmaIdOriginal || current.turmaId || "";
+        const modalidadeOriginal = current.modalidadeOriginal || current.modalidade || "";
+
+        const approverUid = user?.uid || "";
+        const approverRole = activeRole || userProfile?.role || "ADMIN";
+        const dataHoraFormatada = now.toLocaleString("pt-BR");
+
+        // Obter aluno correspondente para dados cadastrais
+        const alunoRel = alunos.find(a => a.id === current.alunoId);
+        const alunoNome = current.alunoNome || alunoRel?.nome || "Aluno";
+        const matricula = alunoRel?.matricula || "";
+
+        const payload: any = {
+          status,
+          confirmadoPor: approverName,
+          dataOriginal,
+          horarioOriginal,
+          turmaIdOriginal,
+          modalidadeOriginal,
+          ultimaModificacaoEm: nowIso,
+          ultimaModificacaoPor: approverName
+        };
+
+        if (status === "APPROVED") {
+          payload.aprovadoEm = nowIso;
+
+          // Registro de histórico de aprovação direta sem correção fictícia dos dados
+          const historicoItem: HistoricoCorrecaoPresenca = {
+            id: `hist_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+            timestamp: nowIso,
+            dataHoraFormatada,
+            corrigidoPorUid: approverUid,
+            corrigidoPorNome: approverName,
+            corrigidoPorRole: approverRole,
+            alunoId: current.alunoId,
+            alunoNome,
+            matricula,
+            dataAnterior: current.data,
+            dataNova: current.data,
+            horarioAnterior: current.horario || "",
+            horarioNovo: current.horario || "",
+            turmaIdAnterior: current.turmaId || "",
+            turmaIdNova: current.turmaId || "",
+            modalidadeAnterior: current.modalidade || "",
+            modalidadeNova: current.modalidade || "",
+            observacao: "Presença homologada e aprovada diretamente pelo professor.",
+            acao: "APROVACAO_DIRETA"
+          };
+
+          const historicoAnterior = Array.isArray(current.historicoCorrecoes) ? current.historicoCorrecoes : [];
+          payload.historicoCorrecoes = [...historicoAnterior, historicoItem];
+        }
+
+        transaction.update(presRef, payload);
+      });
+    } catch (err: any) {
       console.error("handleDecideCheckin failed:", err);
       try {
         handleFirestoreError(err, OperationType.UPDATE, `presencas/${presId}`);
       } catch (e: any) {
         alert("Erro ao processar presença no Firestore: " + e.message);
       }
+      throw err;
     }
+  };
+
+  // 8.1 UPDATE / CORRIGIR PRESENÇA (Operação Atômica com Histórico e Rastreabilidade Completa)
+  const handleUpdatePresenca = async (
+    presId: string, 
+    updates: Partial<Presenca>, 
+    isAutoApprove: boolean = false
+  ) => {
+    if (activeRole === "ALUNO") {
+      throw new Error("Acesso negado: Usuários do perfil Aluno não possuem permissão para alterar ou homologar presenças.");
+    }
+
+    const presRef = doc(db, "presencas", presId);
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dataHoraFormatada = now.toLocaleString("pt-BR");
+    const responsavelNome = userProfile?.nome || user?.email || "Administrador";
+    const responsavelUid = user?.uid || "";
+    const responsavelRole = activeRole || userProfile?.role || "ADMIN";
+
+    await runTransaction(db, async (transaction) => {
+      const snap = await transaction.get(presRef);
+      if (!snap.exists()) {
+        throw new Error(`Registro de presença (${presId}) não encontrado no banco de dados.`);
+      }
+
+      const current = snap.data() as Presenca;
+
+      // Preservação do Histórico Original (imutável)
+      const dataOriginal = current.dataOriginal || current.data;
+      const horarioOriginal = current.horarioOriginal || current.horario || "";
+      const turmaIdOriginal = current.turmaIdOriginal || current.turmaId || "";
+      const modalidadeOriginal = current.modalidadeOriginal || current.modalidade || "";
+
+      // Obter dados do aluno correspondente
+      const alunoRel = alunos.find(a => a.id === current.alunoId);
+      const alunoNome = current.alunoNome || alunoRel?.nome || "Aluno";
+      const matricula = alunoRel?.matricula || "";
+
+      // Valores atualizados
+      const novaData = updates.data !== undefined ? updates.data : current.data;
+      const novoHorario = updates.horario !== undefined ? updates.horario : (current.horario || "");
+      const novaTurmaId = updates.turmaId !== undefined ? updates.turmaId : (current.turmaId || "");
+      const novaModalidade = updates.modalidade !== undefined ? updates.modalidade : (current.modalidade || "");
+      const novaObs = updates.observacao !== undefined ? updates.observacao : (current.observacao || "");
+
+      // Criar registro de auditoria no histórico
+      const historicoItem: HistoricoCorrecaoPresenca = {
+        id: `hist_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
+        timestamp: nowIso,
+        dataHoraFormatada,
+        corrigidoPorUid: responsavelUid,
+        corrigidoPorNome: responsavelNome,
+        corrigidoPorRole: responsavelRole,
+        alunoId: current.alunoId,
+        alunoNome,
+        matricula,
+        dataAnterior: current.data,
+        dataNova: novaData,
+        horarioAnterior: current.horario || "",
+        horarioNovo: novoHorario,
+        turmaIdAnterior: current.turmaId || "",
+        turmaIdNova: novaTurmaId,
+        modalidadeAnterior: current.modalidade || "",
+        modalidadeNova: novaModalidade,
+        observacao: novaObs,
+        acao: (isAutoApprove || updates.status === "APPROVED") ? "CORRECAO_E_APROVACAO" : "CORRECAO"
+      };
+
+      const historicoAnterior = Array.isArray(current.historicoCorrecoes) ? current.historicoCorrecoes : [];
+      const historicoAtualizado = [...historicoAnterior, historicoItem];
+
+      // Payload atômico a ser persistido
+      const payload: any = {
+        ...updates,
+        data: novaData,
+        horario: novoHorario,
+        turmaId: novaTurmaId,
+        modalidade: novaModalidade,
+        observacao: novaObs,
+        dataOriginal,
+        horarioOriginal,
+        turmaIdOriginal,
+        modalidadeOriginal,
+        historicoCorrecoes: historicoAtualizado,
+        ultimaModificacaoEm: nowIso,
+        ultimaModificacaoPor: responsavelNome
+      };
+
+      if (isAutoApprove || updates.status === "APPROVED") {
+        payload.status = "APPROVED";
+        payload.confirmadoPor = responsavelNome;
+        payload.aprovadoEm = nowIso;
+      }
+
+      transaction.update(presRef, payload);
+    });
   };
 
   // Reload standard original values to clean/re-seed Firestore collections
@@ -1869,7 +2308,7 @@ export default function App() {
       <div className={`fixed top-0 left-0 h-full w-[260px] bg-neutral-950 border-r border-zinc-900 z-50 transform transition-transform duration-300 ease-out flex flex-col justify-between ${
         sideDrawerOpen ? "translate-x-0" : "-translate-x-full"
       }`}>
-        <div className="p-5 space-y-6">
+        <div className="p-5 space-y-6 overflow-y-auto flex-1">
           <div className="flex items-center justify-between border-b border-zinc-900 pb-4">
             <div className="flex items-center gap-2">
               <EagleClawLogo className="h-11 w-11 object-contain" />
@@ -1912,38 +2351,90 @@ export default function App() {
               <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
             </button>
 
-            <button
-              onClick={() => { setActiveBottomTab("alunos"); setSideDrawerOpen(false); }}
-              className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "alunos" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
-            >
-              <span className="flex items-center gap-2">🥋 Alunos</span>
-              <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
-            </button>
+            {activeRole !== UserRole.ALUNO && (
+              <button
+                onClick={() => { setActiveBottomTab("aulas"); setSideDrawerOpen(false); }}
+                className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "aulas" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
+              >
+                <span className="flex items-center gap-2">📅 Agenda / Aulas</span>
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
+              </button>
+            )}
 
             <button
               onClick={() => { setActiveBottomTab("presencas"); setSideDrawerOpen(false); }}
               className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "presencas" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
             >
               <span className="flex items-center gap-2 flex-grow justify-between">
-                <span>📝 Presenças</span>
-                {pendingCheckinsCount > 0 && <span className="text-[8px] bg-red-600 text-white px-1.5 py-0.5 rounded-full font-black font-mono leading-none animate-pulse">{pendingCheckinsCount}</span>}
+                <span>📝 {activeRole === UserRole.ALUNO ? "Treinos / Turmas" : "Presenças"}</span>
+                {activeRole !== UserRole.ALUNO && pendingCheckinsCount > 0 && <span className="text-[8px] bg-red-600 text-white px-1.5 py-0.5 rounded-full font-black font-mono leading-none animate-pulse">{pendingCheckinsCount}</span>}
               </span>
               <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
             </button>
+
+            {activeRole !== UserRole.ALUNO && (
+              <button
+                onClick={() => { setActiveBottomTab("alunos"); setSideDrawerOpen(false); }}
+                className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "alunos" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
+              >
+                <span className="flex items-center gap-2">🥋 Alunos</span>
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
+              </button>
+            )}
+
+            {activeRole !== UserRole.ALUNO && (
+              <button
+                onClick={() => { setActiveBottomTab("financeiro"); setSideDrawerOpen(false); }}
+                className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "financeiro" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
+              >
+                <span className="flex items-center gap-2">💳 Financeiro</span>
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
+              </button>
+            )}
+
+            {activeRole !== UserRole.ALUNO && (
+              <button
+                onClick={() => { setActiveBottomTab("graduacoes"); setSideDrawerOpen(false); }}
+                className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "graduacoes" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
+              >
+                <span className="flex items-center gap-2">🏅 Graduações</span>
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
+              </button>
+            )}
 
             <button
               onClick={() => { setActiveBottomTab("relatorios"); setSideDrawerOpen(false); }}
               className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "relatorios" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
             >
-              <span className="flex items-center gap-2">📊 Relatórios</span>
+              <span className="flex items-center gap-2">{activeRole === UserRole.ALUNO ? "💳 Financeiro" : "📊 Relatórios"}</span>
               <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
             </button>
+
+            {activeRole !== UserRole.ALUNO && (
+              <button
+                onClick={() => { setActiveBottomTab("eventos"); setSideDrawerOpen(false); }}
+                className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "eventos" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
+              >
+                <span className="flex items-center gap-2">🏆 Eventos</span>
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
+              </button>
+            )}
+
+            {activeRole === "ADMIN" && (
+              <button
+                onClick={() => { setActiveBottomTab("configuracoes"); setSideDrawerOpen(false); }}
+                className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "configuracoes" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
+              >
+                <span className="flex items-center gap-2">⚙️ Configurações</span>
+                <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
+              </button>
+            )}
 
             <button
               onClick={() => { setActiveBottomTab("menu"); setSideDrawerOpen(false); }}
               className={`w-full p-2.5 rounded-xl flex items-center justify-between transition-all ${activeBottomTab === "menu" ? "bg-red-950/40 border border-red-900/60 text-white" : "text-zinc-400 hover:bg-zinc-900 hover:text-white"}`}
             >
-              <span className="flex items-center gap-2">⚙️ Menu & Perfil</span>
+              <span className="flex items-center gap-2">👤 Menu & Perfil</span>
               <ChevronRight className="w-3.5 h-3.5 text-zinc-600" />
             </button>
           </div>
@@ -2036,9 +2527,14 @@ export default function App() {
           <div className="flex items-center gap-1.5">
             <span className="text-[11px] font-black tracking-widest text-amber-500 uppercase">
               {activeBottomTab === "inicio" ? "Painel Principal" : 
-               activeBottomTab === "alunos" ? "Quadro de Linha" : 
+               activeBottomTab === "alunos" ? "Quadro de Alunos" : 
+               activeBottomTab === "aulas" ? "Agenda / Aulas (Grade)" :
                activeBottomTab === "presencas" ? "Frequências" : 
-               activeBottomTab === "relatorios" ? "Relatórios Marcial" : "Central Ajustes"}
+               activeBottomTab === "financeiro" ? "Financeiro" :
+               activeBottomTab === "graduacoes" ? "Graduações & Exames" :
+               activeBottomTab === "relatorios" ? "Relatórios Marcial" :
+               activeBottomTab === "eventos" ? "Eventos & Mural" :
+               activeBottomTab === "configuracoes" ? "Configurações" : "Menu & Perfil"}
             </span>
           </div>
         </div>
@@ -2053,13 +2549,21 @@ export default function App() {
               ADMIN
             </button>
             <button
-              onClick={() => setActiveRole(UserRole.INSTRUTOR)}
+              onClick={() => {
+                setActiveRole(UserRole.INSTRUTOR);
+                if (activeBottomTab === "configuracoes") setActiveBottomTab("inicio");
+              }}
               className={`p-1 px-2.5 rounded transition-all uppercase ${activeRole === UserRole.INSTRUTOR ? "bg-red-850 text-white font-bold" : "text-zinc-500"}`}
             >
               Instrutor
             </button>
             <button
-              onClick={() => setActiveRole(UserRole.ALUNO)}
+              onClick={() => {
+                setActiveRole(UserRole.ALUNO);
+                if (["aulas", "alunos", "financeiro", "graduacoes", "eventos", "configuracoes"].includes(activeBottomTab)) {
+                  setActiveBottomTab("inicio");
+                }
+              }}
               className={`p-1 px-2.5 rounded transition-all uppercase ${activeRole === UserRole.ALUNO ? "bg-red-850 text-white font-bold" : "text-zinc-500"}`}
             >
               Aluno
@@ -2096,6 +2600,26 @@ export default function App() {
         </div>
       </header>
 
+      {/* Mobile & Desktop quick return bar when Admin previews Portal do Aluno */}
+      {isAdmin && activeRole === UserRole.ALUNO && (
+        <div className="bg-amber-950/30 border-b border-amber-800/40 px-4 py-2 flex items-center justify-between gap-2 text-xs">
+          <span className="text-amber-300 font-semibold truncate">
+            Visualizando modo Portal do Aluno
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setActiveRole(UserRole.ADMIN);
+              setActiveBottomTab("inicio");
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-red-800 hover:bg-red-700 text-white font-bold text-[11px] shrink-0 cursor-pointer transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Voltar para Admin
+          </button>
+        </div>
+      )}
+
       {/* Admin general recognized email banner */}
       {isAdmin && activeBottomTab === "inicio" && (
         <div className="bg-red-950/25 border-b border-red-900/40 py-2 px-4 text-left text-[10px] font-mono text-amber-500 leading-tight flex flex-wrap items-center justify-between gap-2.5">
@@ -2124,8 +2648,182 @@ export default function App() {
         </div>
       )}
 
+      {/* Layout Principal: Sidebar lateral no computador/tablet para Admin e Instrutor (Portal do Aluno preservado) */}
+      <div className="flex-grow flex w-full">
+        {activeRole !== UserRole.ALUNO && (
+          <aside className="hidden lg:flex flex-col justify-between w-60 shrink-0 bg-zinc-950 border-r border-zinc-900 p-4 sticky top-0 h-[calc(100vh-4rem)] overflow-y-auto">
+            <div className="space-y-4">
+              <div className="flex items-center gap-2.5 px-1 pb-3 border-b border-zinc-900">
+                <EagleClawLogo className="w-10 h-10 shrink-0" />
+                <div className="text-left leading-tight">
+                  <span className="text-xs font-black text-white block">Garra de Águia</span>
+                  <span className="text-[10px] font-bold text-amber-500 block">Praia Grande</span>
+                </div>
+              </div>
+
+              <nav className="space-y-1 text-left text-xs font-semibold">
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("inicio")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "inicio"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <Activity className="w-4 h-4 shrink-0" />
+                  <span>Dashboard</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("aulas")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "aulas"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <CalendarDays className="w-4 h-4 shrink-0" />
+                  <span>Agenda / Aulas</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("presencas")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center justify-between transition-colors cursor-pointer ${
+                    activeBottomTab === "presencas"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <ClipboardList className="w-4 h-4 shrink-0" />
+                    <span>Presenças</span>
+                  </span>
+                  {pendingCheckinsCount > 0 && (
+                    <span className="text-[10px] font-mono font-bold bg-red-600 text-white px-1.5 py-0.5 rounded-md tabular-nums">
+                      {pendingCheckinsCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("alunos")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "alunos"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <Users className="w-4 h-4 shrink-0" />
+                  <span>Alunos</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("financeiro")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "financeiro"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <DollarSign className="w-4 h-4 shrink-0" />
+                  <span>Financeiro</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("graduacoes")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "graduacoes"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <Award className="w-4 h-4 shrink-0" />
+                  <span>Graduações</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("relatorios")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "relatorios"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <FileText className="w-4 h-4 shrink-0" />
+                  <span>Relatórios</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("eventos")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "eventos"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <Trophy className="w-4 h-4 shrink-0" />
+                  <span>Eventos</span>
+                </button>
+
+                {activeRole === "ADMIN" && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveBottomTab("configuracoes")}
+                    className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                      activeBottomTab === "configuracoes"
+                        ? "bg-red-800 text-white font-bold"
+                        : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                    }`}
+                  >
+                    <Settings className="w-4 h-4 shrink-0" />
+                    <span>Configurações</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("menu")}
+                  className={`w-full px-3 py-2 rounded-xl flex items-center gap-2.5 transition-colors cursor-pointer ${
+                    activeBottomTab === "menu"
+                      ? "bg-red-800 text-white font-bold"
+                      : "text-zinc-400 hover:bg-zinc-900 hover:text-white"
+                  }`}
+                >
+                  <User className="w-4 h-4 shrink-0" />
+                  <span>Menu & Perfil</span>
+                </button>
+              </nav>
+            </div>
+
+            <div className="pt-3 border-t border-zinc-900 text-left space-y-2">
+              <div className="px-2">
+                <p className="text-[11px] font-bold text-white truncate">{userProfile?.nome || "Membro"}</p>
+                <p className="text-[10px] font-mono text-zinc-500 uppercase">{activeRole}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => logout()}
+                className="w-full px-3 py-2 rounded-xl bg-zinc-900 hover:bg-red-950/50 border border-zinc-800 text-zinc-300 hover:text-red-300 text-xs font-semibold flex items-center gap-2 transition-colors cursor-pointer"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>Sair</span>
+              </button>
+            </div>
+          </aside>
+        )}
+
       {/* Main active frame area */}
-      <main className="flex-grow max-w-sm sm:max-w-md md:max-w-xl lg:max-w-4xl xl:max-w-6xl w-full mx-auto px-4 py-4 space-y-4">
+      <main className={`flex-grow w-full mx-auto px-4 py-4 space-y-4 ${
+        activeRole !== UserRole.ALUNO ? "max-w-7xl" : "max-w-sm sm:max-w-md md:max-w-xl lg:max-w-4xl xl:max-w-6xl"
+      }`}>
         
         {showDocs && (
           <div className="animate-fadeIn">
@@ -2175,6 +2873,7 @@ export default function App() {
                 activeRole={activeRole}
                 presencas={presencas}
                 alunos={alunos}
+                turmas={turmas}
                 pagamentos={pagamentos}
                 config={config}
                 defaultStudent={defaultStudent}
@@ -2187,6 +2886,17 @@ export default function App() {
                 produtos={produtos}
                 vendas={vendas}
                 familias={familias}
+                isAdminUser={isAdmin}
+                onAbrirCadastroAluno={() => {
+                  setEditingAlunoForForm(null);
+                  setShowAddForm(true);
+                  setActiveBottomTab("alunos");
+                }}
+                onAbrirPagamentos={() => setActiveBottomTab("financeiro")}
+                onAbrirPortalAluno={() => {
+                  setActiveRole(UserRole.ALUNO);
+                  setActiveBottomTab("inicio");
+                }}
               />
             </div>
           )}
@@ -2667,6 +3377,22 @@ export default function App() {
             </div>
           )}
 
+          {/* TAB: AULAS (GRADE) & CHAMADA INTELIGENTE (Admin / Instrutor) */}
+          {activeBottomTab === "aulas" && activeRole !== UserRole.ALUNO && (
+            <AulasGradeChamada
+              alunos={alunos}
+              turmas={turmas}
+              presencas={presencas}
+              activeRole={activeRole}
+              onRegistrarPresencaAula={handleRegistrarPresencaAula}
+              onDecideCheckin={handleDecideCheckin}
+              onIrParaHomologacao={(filtro) => {
+                if (filtro) setPresenceFilter(filtro);
+                setActiveBottomTab("presencas");
+              }}
+            />
+          )}
+
           {/* TAB 3: PRESENÇAS */}
           {activeBottomTab === "presencas" && (
             <Presencas
@@ -2688,7 +3414,134 @@ export default function App() {
               defaultStudentTurma={defaultStudentTurma}
               pagamentos={pagamentos}
               handleSolicitarPresenca={handleSolicitarPresenca}
+              onUpdatePresenca={handleUpdatePresenca}
+              onAbrirAulasGrade={() => setActiveBottomTab("aulas")}
             />
+          )}
+
+          {/* TAB: FINANCEIRO (Admin: gestão completa; Instrutor: consulta consolidada) */}
+          {activeBottomTab === "financeiro" && activeRole !== UserRole.ALUNO && (
+            <div className="space-y-4 animate-fadeIn text-left">
+              <div className="bg-zinc-950 border border-zinc-900 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                    <DollarSign className="w-4 h-4 text-amber-500" />
+                    {activeRole === "ADMIN" ? "Financeiro, Mensalidades & Pagamentos" : "Consulta Financeira"}
+                  </h2>
+                  <p className="text-[11px] text-zinc-400">
+                    {activeRole === "ADMIN"
+                      ? "Controle de mensalidades, lançamentos manuais, geração em lote, vendas e planos familiares."
+                      : "Visão de acompanhamento financeiro (edição e baixas são exclusivas do Administrador)."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("relatorios")}
+                  className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-amber-400 shrink-0 cursor-pointer transition-colors"
+                >
+                  Abrir Todos os Relatórios
+                </button>
+              </div>
+
+              {activeRole === "ADMIN" ? (
+                <div className="bg-zinc-950 border border-zinc-900 p-4 rounded-3xl">
+                  <AdminPanel
+                    alunos={alunos}
+                    turmas={turmas}
+                    instrutores={instrutores}
+                    pagamentos={pagamentos}
+                    config={config}
+                    produtos={produtos}
+                    vendas={vendas}
+                    familias={familias}
+                    presencas={presencas}
+                    onSaveProduto={handleSaveProduto}
+                    onDeleteProduto={handleDeleteProduto}
+                    onSaveVenda={handleSaveVenda}
+                    onSaveFamilia={handleSaveFamilia}
+                    onDeleteFamilia={handleDeleteFamilia}
+                    onSaveMensalidade={handleSaveMensalidade}
+                    onDeleteMensalidade={handleDeleteMensalidade}
+                    onGenerateMensalidadesLote={handleGenerateMensalidadesLote}
+                    activeRole={activeRole}
+                    onAddAluno={handleAddAluno}
+                    onDeleteAluno={handleDeleteAluno}
+                    onUpdateStatusFinanceiro={handleUpdateStatusFinanceiro}
+                    onSaveInstrutor={handleSaveInstrutor}
+                    onDeleteInstrutor={handleDeleteInstrutor}
+                    onUpdateTurma={handleUpdateTurmaInstrutor}
+                    onUpdateConfig={(newCfg) => {
+                      handleUpdateConfig(newCfg);
+                      alert("Configurações atualizadas!");
+                    }}
+                    initialTab="financeiro"
+                  />
+                </div>
+              ) : (
+                <Relatorios
+                  pagamentos={pagamentos}
+                  handleCopyPixKey={handleCopyPixKey}
+                  alunos={alunos}
+                  turmas={turmas}
+                  presencas={presencas}
+                  produtos={produtos}
+                  vendas={vendas}
+                  familias={familias}
+                  activeRole={activeRole}
+                  alunoModalidades={alunoModalidades}
+                  exames={exames}
+                  initialReport="financeiro"
+                />
+              )}
+            </div>
+          )}
+
+          {/* TAB: GRADUAÇÕES & EXAMES (Admin / Instrutor) */}
+          {activeBottomTab === "graduacoes" && activeRole !== UserRole.ALUNO && (
+            <div className="space-y-4 animate-fadeIn text-left">
+              <div className="bg-zinc-950 border border-zinc-900 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                    <Award className="w-4 h-4 text-amber-500" />
+                    Graduações, Faixas & Exames Oficiais
+                  </h2>
+                  <p className="text-[11px] text-zinc-400">
+                    Consulte progressões por modalidade, histórico de exames e acesse o lançamento de avaliações.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveBottomTab("alunos")}
+                    className="px-3 py-2 rounded-xl bg-red-800 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    Registrar Exame por Aluno
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveBottomTab("presencas")}
+                    className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-amber-400 text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    Banca Examinadora
+                  </button>
+                </div>
+              </div>
+
+              <Relatorios
+                pagamentos={pagamentos}
+                handleCopyPixKey={handleCopyPixKey}
+                alunos={alunos}
+                turmas={turmas}
+                presencas={presencas}
+                produtos={produtos}
+                vendas={vendas}
+                familias={familias}
+                activeRole={activeRole}
+                alunoModalidades={alunoModalidades}
+                exames={exames}
+                initialReport="graduacoes_exames"
+              />
+            </div>
           )}
 
           {/* TAB 4: RELATÓRIOS */}
@@ -2706,6 +3559,142 @@ export default function App() {
               alunoModalidades={alunoModalidades}
               exames={exames}
             />
+          )}
+
+          {/* TAB: EVENTOS & MURAL OFICIAL (Admin / Instrutor) */}
+          {activeBottomTab === "eventos" && activeRole !== UserRole.ALUNO && (
+            <div className="space-y-4 animate-fadeIn text-left">
+              <div className="bg-zinc-950 border border-zinc-900 p-4 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-black text-white uppercase tracking-wider flex items-center gap-2">
+                    <Trophy className="w-4 h-4 text-amber-500" />
+                    Eventos, Exames & Mural da Associação
+                  </h2>
+                  <p className="text-[11px] text-zinc-400">
+                    Comunicados gerais, cronograma oficial de exames e acesso rápido à grade semanal.
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveBottomTab("aulas")}
+                    className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-amber-400 text-[11px] font-bold cursor-pointer transition-colors"
+                  >
+                    Abrir Grade de Aulas
+                  </button>
+                  {activeRole === "ADMIN" && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveBottomTab("configuracoes")}
+                      className="px-3 py-2 rounded-xl bg-red-800 hover:bg-red-700 text-white text-[11px] font-bold cursor-pointer transition-colors"
+                    >
+                      Editar Mural nas Config.
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 space-y-2">
+                <div className="flex items-center gap-2 text-amber-500 text-xs font-black uppercase tracking-wider">
+                  <Megaphone className="w-4 h-4" />
+                  <span>Mural de Avisos Oficiais</span>
+                </div>
+                <p className="text-xs text-zinc-200 leading-relaxed bg-black/50 border border-zinc-900 rounded-xl p-3">
+                  {config.avisoMural || "Nenhum comunicado oficial publicado no mural no momento."}
+                </p>
+              </div>
+
+              <div className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-white text-xs font-black uppercase tracking-wider">
+                    <Calendar className="w-4 h-4 text-red-500" />
+                    <span>Exames & Promoções Registrados ({exames.length})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveBottomTab("graduacoes")}
+                    className="text-[11px] font-bold text-amber-400 hover:underline cursor-pointer"
+                  >
+                    Ver painel de Graduações
+                  </button>
+                </div>
+
+                {exames.length === 0 ? (
+                  <p className="text-xs text-zinc-500 py-6 text-center">
+                    Nenhum exame cadastrado até o momento. Os exames registrados na ficha dos alunos aparecem aqui automaticamente.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {[...exames]
+                      .sort((a, b) => (b.dataExame || "").localeCompare(a.dataExame || ""))
+                      .slice(0, 20)
+                      .map((ex) => (
+                        <div key={ex.id} className="bg-black/60 border border-zinc-900 rounded-xl p-3 flex items-start justify-between gap-3">
+                          <div className="space-y-0.5 min-w-0">
+                            <p className="text-xs font-bold text-white truncate">{ex.alunoNome}</p>
+                            <p className="text-[11px] text-amber-400 font-semibold">
+                              {ex.modalidade || "Kung Fu"} • {ex.graduacaoPretendida}
+                            </p>
+                            <p className="text-[10px] text-zinc-400">
+                              Data: {ex.dataExame || "-"} • Avaliador: {ex.avaliador || "Banca"}
+                            </p>
+                          </div>
+                          <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md border shrink-0 ${
+                            ex.resultado === "Aprovado"
+                              ? "bg-emerald-950/60 border-emerald-800 text-emerald-400"
+                              : ex.resultado === "Reprovado"
+                              ? "bg-red-950/60 border-red-800 text-red-400"
+                              : "bg-amber-950/60 border-amber-800 text-amber-400"
+                          }`}>
+                            {ex.resultado}
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* TAB: CONFIGURAÇÕES DO SISTEMA (ADMIN ONLY) */}
+          {activeBottomTab === "configuracoes" && activeRole === "ADMIN" && (
+            <div className="bg-zinc-950 border border-zinc-900 p-4 space-y-4 rounded-3xl text-left animate-fadeIn">
+              <div className="flex items-center gap-2 text-amber-500">
+                <Settings className="w-4.5 h-4.5 text-red-550" />
+                <span className="text-xs font-black uppercase tracking-wider">Configurações do Sistema</span>
+              </div>
+              <AdminPanel
+                alunos={alunos}
+                turmas={turmas}
+                instrutores={instrutores}
+                pagamentos={pagamentos}
+                config={config}
+                produtos={produtos}
+                vendas={vendas}
+                familias={familias}
+                presencas={presencas}
+                onSaveProduto={handleSaveProduto}
+                onDeleteProduto={handleDeleteProduto}
+                onSaveVenda={handleSaveVenda}
+                onSaveFamilia={handleSaveFamilia}
+                onDeleteFamilia={handleDeleteFamilia}
+                onSaveMensalidade={handleSaveMensalidade}
+                onDeleteMensalidade={handleDeleteMensalidade}
+                onGenerateMensalidadesLote={handleGenerateMensalidadesLote}
+                activeRole={activeRole}
+                onAddAluno={handleAddAluno}
+                onDeleteAluno={handleDeleteAluno}
+                onUpdateStatusFinanceiro={handleUpdateStatusFinanceiro}
+                onSaveInstrutor={handleSaveInstrutor}
+                onDeleteInstrutor={handleDeleteInstrutor}
+                onUpdateTurma={handleUpdateTurmaInstrutor}
+                onUpdateConfig={(newCfg) => {
+                  handleUpdateConfig(newCfg);
+                  alert("Configurações atualizadas!");
+                }}
+                initialTab="configuracoes"
+              />
+            </div>
           )}
 
           {/* TAB 5: MENU (Meu Perfil, Settings, System Audit) */}
@@ -2766,10 +3755,13 @@ export default function App() {
         </div>
 
       </main>
+      </div>
 
-      {/* Persistent Bottom Fixed Navigation Bar conforming to Screenshots */}
-      <footer className="fixed bottom-0 left-0 right-0 z-30 bg-neutral-950/95 backdrop-blur-md border-t border-zinc-900 safe-bottom">
-        <div className={`max-w-md mx-auto grid ${isAluno ? "grid-cols-4" : "grid-cols-5"} py-2 text-[8.5px] font-black uppercase font-mono tracking-wider text-center`}>
+      {/* Persistent Bottom Fixed Navigation Bar (Celular/Tablet para Admin/Instrutor e todas telas para Aluno) */}
+      <footer className={`fixed bottom-0 left-0 right-0 z-30 bg-neutral-950/95 backdrop-blur-md border-t border-zinc-900 safe-bottom ${
+        activeRole !== UserRole.ALUNO ? "lg:hidden" : ""
+      }`}>
+        <div className={`max-w-md mx-auto grid ${isAluno || activeRole === UserRole.ALUNO ? "grid-cols-4" : "grid-cols-6"} py-2 text-[8px] font-black uppercase font-mono tracking-tight text-center`}>
           
           <button
             onClick={() => setActiveBottomTab("inicio")}
@@ -2781,7 +3773,7 @@ export default function App() {
             <span>Início</span>
           </button>
 
-          {!isAluno && (
+          {!(isAluno || activeRole === UserRole.ALUNO) && (
             <button
               onClick={() => setActiveBottomTab("alunos")}
               className={`flex flex-col items-center gap-1 transition-all ${
@@ -2793,6 +3785,18 @@ export default function App() {
             </button>
           )}
 
+          {!(isAluno || activeRole === UserRole.ALUNO) && (
+            <button
+              onClick={() => setActiveBottomTab("aulas")}
+              className={`flex flex-col items-center gap-1 transition-all ${
+                activeBottomTab === "aulas" ? "text-amber-500 filter drop-shadow-[0_0_5px_rgba(245,158,11,0.3)]" : "text-zinc-500 hover:text-zinc-300"
+              }`}
+            >
+              <span className="text-base leading-none">📅</span>
+              <span>Aulas</span>
+            </button>
+          )}
+
           <button
             onClick={() => setActiveBottomTab("presencas")}
             className={`flex flex-col items-center gap-1 transition-all relative ${
@@ -2800,9 +3804,9 @@ export default function App() {
             }`}
           >
             <span className="text-base leading-none">📝</span>
-            <span className="truncate max-w-[80px]">{isAluno ? "Treinos/Turmas" : "Presenças"}</span>
-            {!isAluno && pendingCheckinsCount > 0 && (
-              <span className="absolute top-1 right-2 bg-red-650 text-white font-black font-mono text-[7px] w-3 h-3 rounded-full flex items-center justify-center animate-pulse">
+            <span className="truncate max-w-[75px]">{isAluno || activeRole === UserRole.ALUNO ? "Treinos/Turmas" : "Presenças"}</span>
+            {!(isAluno || activeRole === UserRole.ALUNO) && pendingCheckinsCount > 0 && (
+              <span className="absolute top-0.5 right-1.5 bg-red-650 text-white font-black font-mono text-[7px] w-3 h-3 rounded-full flex items-center justify-center animate-pulse">
                 {pendingCheckinsCount}
               </span>
             )}
@@ -2815,24 +3819,26 @@ export default function App() {
             }`}
           >
             <span className="text-base leading-none">💳</span>
-            <span>{isAluno ? "Financeiro" : "Relatórios"}</span>
+            <span>{isAluno || activeRole === UserRole.ALUNO ? "Financeiro" : "Relatórios"}</span>
           </button>
 
           <button
             onClick={() => setActiveBottomTab("menu")}
             className={`flex flex-col items-center gap-1 transition-all ${
-              activeBottomTab === "menu" ? "text-amber-500 filter drop-shadow-[0_0_5px_rgba(245,158,11,0.3)]" : "text-zinc-500 hover:text-zinc-300"
+              ["menu", "financeiro", "graduacoes", "eventos", "configuracoes"].includes(activeBottomTab)
+                ? "text-amber-500 filter drop-shadow-[0_0_5px_rgba(245,158,11,0.3)]"
+                : "text-zinc-500 hover:text-zinc-300"
             }`}
           >
             <span className="text-base leading-none">⚙️</span>
-            <span>{isAluno ? "Perfil" : "Menu"}</span>
+            <span>{isAluno || activeRole === UserRole.ALUNO ? "Perfil" : "Menu"}</span>
           </button>
 
         </div>
       </footer>
 
       {/* Desktop/Mobile extra spacing spacer to clear bottom bar */}
-      <div className="h-16"></div>
+      <div className={`h-16 ${activeRole !== UserRole.ALUNO ? "lg:hidden" : ""}`}></div>
 
     </div>
   );

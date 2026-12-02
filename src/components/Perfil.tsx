@@ -51,6 +51,20 @@ export function Perfil({
 
   const isUserAluno = userProfile?.role === "ALUNO" || activeRole === "ALUNO";
   const isMasterAdmin = user?.email === "deciopadovanijr@gmail.com";
+  const isAdminProfile =
+    userProfile?.role?.toLowerCase() === "admin" ||
+    activeRole === "ADMIN" ||
+    isMasterAdmin;
+
+  const obterIniciaisPerfil = (nomeCompleto: string): string => {
+    const partes = (nomeCompleto || "")
+      .trim()
+      .split(/\s+/)
+      .filter((p) => p && !["jr", "jr.", "filho", "neto", "sobrinho"].includes(p.toLowerCase()));
+    if (partes.length === 0) return "";
+    if (partes.length === 1) return partes[0].slice(0, 2).toUpperCase();
+    return `${partes[0][0]}${partes[partes.length - 1][0]}`.toUpperCase();
+  };
 
   // Resolver nome real do usuário autenticado evitando contaminação por dados de ficha de alunos
   const resolveInitialNome = () => {
@@ -93,8 +107,10 @@ export function Perfil({
       : (userProfile?.dataNascimento || "")
   );
   const [foto, setFoto] = useState(
-    isUserAluno 
-      ? (alunoFicha?.foto || userProfile?.foto || user?.photoURL || "") 
+    isAdminProfile
+      ? ""
+      : isUserAluno
+      ? (alunoFicha?.foto || userProfile?.foto || user?.photoURL || "")
       : (userProfile?.foto || user?.photoURL || "")
   );
   const [responsavel, setResponsavel] = useState(isUserAluno ? (alunoFicha?.responsavel || "") : "");
@@ -112,7 +128,11 @@ export function Perfil({
       if (adminNome) setNome(adminNome);
       if (userProfile?.celular || userProfile?.telefone) setCelular(userProfile.celular || userProfile.telefone || "");
       if (userProfile?.endereco) setEndereco(userProfile.endereco);
-      if (userProfile?.foto || user?.photoURL) setFoto(userProfile?.foto || user?.photoURL || "");
+      if (isAdminProfile) {
+        setFoto("");
+      } else if (userProfile?.foto || user?.photoURL) {
+        setFoto(userProfile?.foto || user?.photoURL || "");
+      }
     } else {
       // Perfil de Aluno
       if (alunoFicha?.nome || userProfile?.nome) setNome(alunoFicha?.nome || userProfile?.nome || user?.displayName || "");
@@ -126,7 +146,7 @@ export function Perfil({
       if (alunoFicha?.foto || userProfile?.foto) setFoto(alunoFicha?.foto || userProfile?.foto || user?.photoURL || "");
       if (alunoFicha?.responsavel) setResponsavel(alunoFicha.responsavel);
     }
-  }, [userProfile, alunoFicha, isUserAluno, isMasterAdmin, user]);
+  }, [userProfile, alunoFicha, isUserAluno, isMasterAdmin, isAdminProfile, user]);
 
   // Completude do Aluno
   const completudeInfo = (() => {
@@ -287,7 +307,26 @@ export function Perfil({
       {/* User Card */}
       <div className="bg-zinc-950 border border-zinc-900 p-5 rounded-3xl text-left flex flex-col sm:flex-row items-center gap-4 relative">
         <div className="w-18 h-18 rounded-3xl bg-zinc-900 border-2 border-amber-500 flex items-center justify-center text-2xl font-black text-white shadow-lg flex-shrink-0 overflow-hidden">
-          {(!isUserAluno ? (userProfile?.foto || user?.photoURL) : (alunoFicha?.foto || userProfile?.foto || user?.photoURL)) && !profileImgError ? (
+          {isAdminProfile ? (
+            (() => {
+              const nomeAdminExibido = isMasterAdmin
+                ? (userProfile?.nome && !userProfile.nome.toLowerCase().includes("fabiana")
+                    ? userProfile.nome
+                    : "Décio Padovani Jr.")
+                : (userProfile?.nome || user?.displayName || "Administrador");
+              const iniciais = obterIniciaisPerfil(nomeAdminExibido);
+              return iniciais ? (
+                <span
+                  aria-label="Avatar do Administrador"
+                  className="text-xl font-black font-mono tracking-wider text-amber-400 select-none"
+                >
+                  {iniciais}
+                </span>
+              ) : (
+                <User className="w-8 h-8 text-amber-400" aria-label="Avatar do Administrador" />
+              );
+            })()
+          ) : (!isUserAluno ? (userProfile?.foto || user?.photoURL) : (alunoFicha?.foto || userProfile?.foto || user?.photoURL)) && !profileImgError ? (
             <img 
               src={!isUserAluno ? (userProfile?.foto || user?.photoURL) : (alunoFicha?.foto || userProfile?.foto || user?.photoURL)} 
               alt="Foto Perfil" 
@@ -471,16 +510,18 @@ export function Perfil({
               </>
             )}
 
-            <div className="space-y-1">
-              <label className="text-[9px] font-mono font-bold text-zinc-500 uppercase flex items-center gap-1"><Image className="w-3" /> Link da Foto de Perfil (URL)</label>
-              <input
-                type="text"
-                value={foto}
-                onChange={(e) => setFoto(e.target.value)}
-                placeholder="https://exemplo.com/suafoto.jpg"
-                className="w-full p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-amber-500 font-mono"
-              />
-            </div>
+            {!isAdminProfile && (
+              <div className="space-y-1">
+                <label className="text-[9px] font-mono font-bold text-zinc-500 uppercase flex items-center gap-1"><Image className="w-3" /> Link da Foto de Perfil (URL)</label>
+                <input
+                  type="text"
+                  value={foto}
+                  onChange={(e) => setFoto(e.target.value)}
+                  placeholder="https://exemplo.com/suafoto.jpg"
+                  className="w-full p-2.5 rounded-xl bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none focus:border-amber-500 font-mono"
+                />
+              </div>
+            )}
 
             <div className="space-y-1">
               <label className="text-[9px] font-mono font-bold text-zinc-500 uppercase flex items-center gap-1"><MapPin className="w-3" /> Endereço Residencial</label>

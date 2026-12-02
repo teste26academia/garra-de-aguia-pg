@@ -1,6 +1,5 @@
 import React, { useState, useEffect } from "react";
 import { db, auth } from "../firebase";
-import logoImg from "../assets/logo_oficial.png";
 import { collection, getDocs, query, limit } from "firebase/firestore";
 import { 
   Shield, 
@@ -57,20 +56,19 @@ export default function DiagnosticPanel() {
     try {
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), 3000);
-      
-      const response = await fetch(logoImg, { 
+      const logoUrl = `${import.meta.env.BASE_URL || "./"}logo.png`;
+
+      const response = await fetch(logoUrl, {
         method: "HEAD",
-        signal: controller.signal 
+        signal: controller.signal
       });
       clearTimeout(timeoutId);
-      
-      if (response.ok) {
+
+      const contentType = response.headers.get("content-type") || "";
+      if (response.ok && (!contentType || contentType.startsWith("image/"))) {
         setLogoStatus("OK");
       } else {
-        // Fallback check to logo.png just in case
-        const fbResponse = await fetch(`${import.meta.env.BASE_URL}logo.png`, { method: "HEAD" });
-        if (fbResponse.ok) setLogoStatus("OK");
-        else setLogoStatus("NOT_FOUND");
+        setLogoStatus("NOT_FOUND");
       }
     } catch {
       setLogoStatus("OK"); // Default to OK in case of fetch block due to CORS or dev server

@@ -1,8 +1,18 @@
 import React, { useState } from "react";
-import { Aluno, Presenca, Pagamento, HistoricoGraduacao, Exame } from "../types";
+import { Aluno, Presenca, Pagamento, HistoricoGraduacao, Exame, AlunoModalidade, GraduacoesConfig } from "../types";
 import { 
   X, User, Shield, Phone, FileText, Calendar, DollarSign, Award, CheckCircle, Clock, Archive, HelpCircle
 } from "lucide-react";
+import {
+  classificarSituacaoMensalidade,
+  formatarDataBR,
+  getDataHojeSaoPaulo,
+  obterCompetencia,
+  obterDataPagamento,
+  obterDataVencimento,
+  obterValorPago,
+  obterValorPrevisto,
+} from "../utils/financeiroMensalidades";
 
 interface FichaAlunoModalProps {
   aluno: Aluno;
@@ -111,8 +121,6 @@ function mapLegacyToNewGrad(legacy: string, mod: string): { graduacao: string; f
   return { graduacao: "Preparatória", faixa: "Branca", ordem: 1 };
 }
 
-import { AlunoModalidade, GraduacoesConfig } from "../types";
-
 export default function FichaAlunoModal({
   aluno,
   presencas,
@@ -188,13 +196,10 @@ export default function FichaAlunoModal({
   const filteredGraduacoes = graduacoes.filter(g => g.alunoId === aluno.id);
   const filteredExames = exames.filter(e => e.alunoId === aluno.id);
 
-  const formatarData = (dataStr: string) => {
+  const formatarData = (dataStr?: string) => {
     if (!dataStr) return "---";
-    const parts = dataStr.split("-");
-    if (parts.length === 3) {
-      return `${parts[2]}/${parts[1]}/${parts[0]}`;
-    }
-    return dataStr;
+    const formatted = formatarDataBR(dataStr);
+    return formatted === "-" ? "---" : formatted;
   };
 
   const statusColorMap = {
@@ -447,33 +452,60 @@ export default function FichaAlunoModal({
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {filteredPagamentos
-                    .sort((a, b) => b.dataVencimento.localeCompare(a.dataVencimento))
-                    .map((pay) => (
-                      <div 
-                        key={pay.id}
-                        className="p-3 bg-zinc-950 border border-zinc-900 rounded-xl flex items-center justify-between text-xs font-mono"
-                      >
-                        <div className="space-y-0.5 text-left">
-                          <p className="font-black text-white">Ref: {pay.referencia}</p>
-                          <p className="text-[10px] text-zinc-500">
-                            Vencimento: {formatarData(pay.dataVencimento || pay.vencimento)}
-                          </p>
-                          <p className="text-[10px] text-zinc-350">
-                            Bruto: R$ {((pay.valorFinal || pay.valor) + (pay.desconto || 0)).toFixed(2)} {pay.desconto ? `(Desc: R$ ${pay.desconto.toFixed(2)})` : ""}
-                          </p>
-                        </div>
+                  {[...filteredPagamentos]
+                    .sort((a, b) => obterDataVencimento(b).localeCompare(obterDataVencimento(a)))
+                    .map((pay) => {
+                      const info = classificarSituacaoMensalidade(pay, getDataHojeSaoPaulo());
+                      const comp = obterCompetencia(pay);
+                      const venc = obterDataVencimento(pay);
+                      const pgto = obterDataPagamento(pay);
+                      const valorPrev = obterValorPrevisto(pay);
+                      const valorPago = obterValorPago(pay);
 
-                        <div className="text-right space-y-1">
-                          <p className="text-emerald-400 font-black">R$ {(pay.valorFinal || pay.valor).toFixed(2)}</p>
-                          <span className={`inline-block px-1.5 py-0.5 rounded text-[8px] font-black uppercase ${
-                            (pay.status as string) === "Pago" || (pay.status as string) === "PAGO" ? "bg-emerald-950 text-emerald-400 border border-emerald-900" : "bg-amber-950 text-amber-500 border border-amber-900"
-                          }`}>
-                            {(pay.status as string) === "PAGO" ? "Pago" : pay.status}
-                          </span>
+                      return (
+                        <div 
+                          key={pay.id}
+                          className="p-3 bg-zinc-950 border border-zinc-900 rounded-xl flex items-center justify-between gap-3 text-xs font-mono"
+                        >
+                          <div className="space-y-0.5 text-left">
+                            <p className="font-black text-white">Competência: {comp || "Não informada"}</p>
+                            <p className="text-[10px] text-zinc-400">
+                              Vencimento original: {formatarData(venc)}
+                            </p>
+                            {info.isPago && (
+                              <p className="text-[10px] text-emerald-400">
+                                Pagamento real: {pgto ? formatarData(pgto) : "Sem data registrada"}
+                              </p>
+                            )}
+                            <p className="text-[10px] text-zinc-400">
+                              Previsto: R$ {valorPrev.toFixed(2)} {pay.desconto ? `(Desc: R$ ${pay.desconto.toFixed(2)})` : ""}
+                            </p>
+                            {info.inconsistencias.length > 0 && (
+                              <p className="text-[9.5px] text-amber-400/90 mt-0.5">
+                                ⚠️ {info.inconsistencias.join(" • ")}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="text-right space-y-1 shrink-0">
+                            <p className={info.isPago ? "text-emerald-400 font-black" : "text-zinc-200 font-black"}>
+                              {info.isPago ? `Pago: R$ ${valorPago.toFixed(2)}` : `R$ ${valorPrev.toFixed(2)}`}
+                            </p>
+                            <span className={`inline-block px-1.5 py-0.5 rounded text-[8px] font-black uppercase border ${
+                              info.isPago
+                                ? "bg-emerald-950 text-emerald-400 border-emerald-900"
+                                : info.isVencida
+                                ? "bg-red-950 text-red-400 border-red-900"
+                                : info.isIsento
+                                ? "bg-blue-950 text-blue-400 border-blue-900"
+                                : "bg-amber-950 text-amber-500 border-amber-900"
+                            }`}>
+                              {info.label}
+                            </span>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                 </div>
               )}
             </div>
