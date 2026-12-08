@@ -1,7 +1,14 @@
-import { Aluno, Pagamento } from "../types";
+import { Aluno, GlobalConfigs, Pagamento } from "../types";
 import { getDataHojeSaoPaulo } from "./frequenciaSemanal";
 
 export { getDataHojeSaoPaulo };
+
+export const CHAVE_PIX_PADRAO_ACADEMIA =
+  "00020126580014br.gov.pix0136e4f3de52-8c11-4775-8025-a7b21fe88fcf5204000053039865406180.005802BR5925GestaoKungFuAcademy6009SaoPaulo62070503***6304D1A0";
+
+export function obterChavePixAcademia(config?: Partial<GlobalConfigs>): string {
+  return String(config?.chavePix || "").trim() || CHAVE_PIX_PADRAO_ACADEMIA;
+}
 
 const MESES_PT: Record<string, string> = {
   janeiro: "01",
@@ -415,6 +422,10 @@ export function prepararBaixaPagamento(
     valorPago: number;
     formaPagamento: string;
     observacoes?: string;
+    pixReferencia?: string;
+    pixComprovante?: string;
+    pixConciliadoEm?: string;
+    pixConciliadoPor?: string;
   }
 ): Pagamento {
   const compOriginal = obterCompetencia(original) || original.competencia || original.referencia || "";
@@ -422,6 +433,8 @@ export function prepararBaixaPagamento(
   const dataPgto = normalizarDataIso(params.dataPagamento);
   const valorPrev = obterValorPrevisto(original);
   const valorRecebido = Number(params.valorPago);
+  const pixRefLimpa = String(params.pixReferencia ?? original.pixReferencia ?? "").trim();
+  const pixCompLimpo = String(params.pixComprovante ?? original.pixComprovante ?? "").trim();
 
   const atualizado: Pagamento = {
     ...original,
@@ -435,6 +448,14 @@ export function prepararBaixaPagamento(
     dataPagamento: dataPgto,
     formaPagamento: params.formaPagamento || "PIX",
     observacoes: params.observacoes !== undefined ? params.observacoes : original.observacoes,
+    ...(pixRefLimpa ? { pixReferencia: pixRefLimpa } : {}),
+    ...(pixCompLimpo ? { pixComprovante: pixCompLimpo } : {}),
+    ...(params.pixConciliadoEm || original.pixConciliadoEm
+      ? { pixConciliadoEm: params.pixConciliadoEm || original.pixConciliadoEm }
+      : {}),
+    ...(params.pixConciliadoPor || original.pixConciliadoPor
+      ? { pixConciliadoPor: params.pixConciliadoPor || original.pixConciliadoPor }
+      : {}),
   };
 
   const sit = classificarSituacaoMensalidade(atualizado);
@@ -505,4 +526,131 @@ export function prepararMensalidadeParaSalvar(
   finalObj.situacaoDetalhada = sit.label;
 
   return removerUndefined(finalObj);
+}
+
+/**
+ * Calcula a diferença exata em dias corridos entre duas datas ISO (dataFim - dataInicio) usando UTC puro.
+ */
+export function diferencaDiasIso(dataInicioIso: string, dataFimIso: string): number | null {
+  const ini = normalizarDataIso(dataInicioIso);
+  const fim = normalizarDataIso(dataFimIso);
+  if (!ini || !fim) return null;
+
+  const [y1, m1, d1] = ini.split("-").map(Number);
+  const [y2, m2, d2] = fim.split("-").map(Number);
+  const utc1 = Date.UTC(y1, m1 - 1, d1);
+  const utc2 = Date.UTC(y2, m2 - 1, d2);
+  return Math.round((utc2 - utc1) / 86400000);
+}
+
+export function obterDiasParaVencimento(
+  p: Partial<Pagamento>,
+  dataHoje: string = getDataHojeSaoPaulo()
+): number | null {
+  if (isMensalidadePaga(p) || isMensalidadeIsenta(p)) return null;
+  const venc = obterDataVencimento(p);
+  if (!venc) return null;
+  return diferencaDiasIso(dataHoje, venc);
+}
+
+export function jaPossuiLembrete3Dias(
+  p: Partial<Pagamento>,
+  aluno?: Partial<Aluno>
+): boolean {
+  if (p.lembrete3DiasEnviadoEm) return true;
+  if (!aluno || !Array.isArray(aluno.mensagensEnviadas)) return false;
+  return aluno.mensagensEnviadas.some(
+    (m) => m.mensalidadeId === p.id && m.tipo === "LEMBRETE_VENCIMENTO"
+  );
+}
+
+export function normalizarTelefoneWhatsApp(raw?: string): string | null {
+  if (!raw) return null;
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length < 10) return null;
+  return digits.startsWith("55") ? digits : `55${digits}`;
+}
+
+export function gerarLinkWhatsApp(telefone?: string, mensagem?: string): string | null {
+  const digits = normalizarTelefoneWhatsApp(telefone);
+  if (!digits) return null;
+  const txt = mensagem ? `?text=${encodeURIComponent(mensagem)}` : "";
+  return `https://wa.me/${digits}${txt}`;
+}
+
+export function gerarTextoLembreteVencimento(params: {
+  alunoNome: string;
+  pagamento: Pagamento;
+  config?: Partial<GlobalConfigs>;
+  diasRestantes?: number | null;
+}): string {
+  const comp = obterCompetencia(params.pagamento) || "-";
+  const venc = formatarDataBR(obterDataVencimento(params.pagamento));
+  const valor = obterValorPrevisto(params.pagamento).toFixed(2).replace(".", ",");
+  const chavePix = obterChavePixAcademia(params.config);
+  const prazoTxt =
+    params.diasRestantes === 0
+      ? "vence hoje"
+      : params.diasRestantes === 1
+      ? "vence amanhã"
+      : params.diasRestantes && params.diasRestantes > 1
+      ? `vence em ${params.diasRestantes} dias`
+      : "está próxima do vencimento";
+
+  return [
+    `Olá, ${params.alunoNome}! Tudo bem? 🥋`,
+    `Passando para lembrar que sua mensalidade da Academia Garra de Águia PG (Competência *${comp}*) ${prazoTxt} em *${venc}*.`,
+    ``,
+    `• Competência: *${comp}*`,
+    `• Vencimento: *${venc}*`,
+    `• Valor: *R$ ${valor}*`,
+    ``,
+    `Pagamento via Pix (chave/copia e cola):`,
+    `${chavePix}`,
+    ``,
+    `Se já efetuou o pagamento, por favor desconsidere ou envie o comprovante por aqui. Obrigado!`,
+  ].join("\n");
+}
+
+export function gerarTextoCobrancaWhatsApp(params: {
+  alunoNome: string;
+  pagamento: Pagamento;
+  config?: Partial<GlobalConfigs>;
+}): string {
+  const comp = obterCompetencia(params.pagamento) || "-";
+  const venc = formatarDataBR(obterDataVencimento(params.pagamento));
+  const valor = obterValorPrevisto(params.pagamento).toFixed(2).replace(".", ",");
+  const chavePix = obterChavePixAcademia(params.config);
+
+  return [
+    `Olá, ${params.alunoNome}! Tudo bem? 🥋`,
+    `Identificamos uma mensalidade em aberto na Academia Garra de Águia PG:`,
+    ``,
+    `• Competência: *${comp}*`,
+    `• Vencimento original: *${venc}*`,
+    `• Valor: *R$ ${valor}*`,
+    ``,
+    `Para regularizar via Pix (chave / copia e cola):`,
+    `${chavePix}`,
+    ``,
+    `Após o pagamento, envie o comprovante por aqui para realizarmos a baixa. Obrigado!`,
+  ].join("\n");
+}
+
+/**
+ * Impede conciliação duplicada do mesmo código/referência de transação Pix em outra mensalidade.
+ */
+export function buscarPixReferenciaDuplicada(
+  pagamentos: Pagamento[],
+  pixReferencia?: string | null,
+  ignoreId?: string | null
+): Pagamento | undefined {
+  const alvo = String(pixReferencia || "").trim().toLowerCase();
+  if (!alvo) return undefined;
+
+  return pagamentos.find((p) => {
+    if (ignoreId && p.id === ignoreId) return false;
+    const refExistente = String(p.pixReferencia || "").trim().toLowerCase();
+    return refExistente !== "" && refExistente === alvo;
+  });
 }

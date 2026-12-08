@@ -123,12 +123,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               nome: firebaseUser.displayName || firebaseUser.email?.split("@")[0] || "Usuário",
               email: firebaseUser.email || "",
               role: role,
-              alunoId: linkedAlunoId
+              ...(linkedAlunoId ? { alunoId: linkedAlunoId } : {})
             };
 
-            // Save the profile directly to Firestore
-            await setDoc(userDocRef, newProfile);
-            setUserProfile(newProfile);
+            const cleanProfile = Object.fromEntries(
+              Object.entries(newProfile).filter(([, value]) => value !== undefined)
+            ) as UserProfile;
+
+            // Save the profile directly to Firestore without undefined fields
+            await setDoc(userDocRef, cleanProfile, { merge: true });
+            setUserProfile(cleanProfile);
           } else {
             const loadedProfile = userDocSnap.data() as UserProfile;
             
@@ -167,7 +171,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                 const querySnapshot = await getDocs(q);
                 if (!querySnapshot.empty) {
                   loadedProfile.alunoId = querySnapshot.docs[0].id;
-                  await setDoc(userDocRef, loadedProfile, { merge: true });
+                  await setDoc(userDocRef, { alunoId: loadedProfile.alunoId }, { merge: true });
                 } else {
                   // Primeiro acesso automático para perfil existente sem alunoId linkado
                   const studentId = `stu_${firebaseUser.uid}`;
@@ -203,7 +207,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
                   };
                   await setDoc(doc(db, "alunos", studentId), newAlunoRecord);
                   loadedProfile.alunoId = studentId;
-                  await setDoc(userDocRef, loadedProfile, { merge: true });
+                  await setDoc(userDocRef, { alunoId: studentId }, { merge: true });
                   console.log("Ficha provisória de aluno criada automaticamente para perfil existente sem alunoId.");
                 }
               } catch (studentErr) {
@@ -309,12 +313,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         nome: nome || email.split("@")[0],
         email: email,
         role: role,
-        alunoId: linkedAlunoId
+        ...(linkedAlunoId ? { alunoId: linkedAlunoId } : {})
       };
 
+      const cleanProfile = Object.fromEntries(
+        Object.entries(newProfile).filter(([, value]) => value !== undefined)
+      ) as UserProfile;
+
       const userDocRef = doc(db, "users", firebaseUser.uid);
-      await setDoc(userDocRef, newProfile);
-      setUserProfile(newProfile);
+      await setDoc(userDocRef, cleanProfile, { merge: true });
+      const savedUserSnap = await getDoc(userDocRef);
+      setUserProfile((savedUserSnap.exists() ? savedUserSnap.data() : cleanProfile) as UserProfile);
     } catch (err: any) {
       console.error("Cadastro por e-mail e senha falhou:", err);
       const errCode = err.code || "";

@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useRef } from "react";
+import React, { useMemo, useState, useRef, useEffect } from "react";
 import {
   Calendar,
   Clock,
@@ -15,6 +15,7 @@ import {
   UserCheck,
   Ban,
 } from "lucide-react";
+import { ChamadaRapida, ChamadaRapidaBatchPayload } from "./ChamadaRapida";
 import { Aluno, Presenca, Turma } from "../types";
 import {
   DIAS_GRADE_ORDENADOS,
@@ -53,7 +54,15 @@ interface AulasGradeChamadaProps {
     message?: string;
   }>;
   onDecideCheckin: (presId: string, status: "APPROVED" | "REJECTED") => Promise<void> | void;
+  onDecideCheckinBatch?: (ids: string[], status: "APPROVED" | "REJECTED") => Promise<number>;
+  onSalvarChamadaEmLote?: (payload: ChamadaRapidaBatchPayload) => Promise<{
+    salvos: number;
+    atualizados: number;
+    ignorados: number;
+  }>;
   onIrParaHomologacao: (filtro?: "PENDING" | "APPROVED" | "REJECTED") => void;
+  initialTurmaId?: string;
+  onAbrirFichaAluno?: (aluno: Aluno) => void;
 }
 
 function ModalidadeIcon({ modalidade }: { modalidade: string }) {
@@ -108,10 +117,16 @@ export function AulasGradeChamada({
   activeRole,
   onRegistrarPresencaAula,
   onDecideCheckin,
+  onDecideCheckinBatch,
+  onSalvarChamadaEmLote,
   onIrParaHomologacao,
+  initialTurmaId,
+  onAbrirFichaAluno,
 }: AulasGradeChamadaProps) {
   const hojeSaoPaulo = useMemo(() => getDataHojeSaoPaulo(), []);
   const [selectedDate, setSelectedDate] = useState<string>(hojeSaoPaulo);
+  const [modoChamadaGrade, setModoChamadaGrade] = useState<"RAPIDA" | "INDIVIDUAL">("RAPIDA");
+  const [approvingBatchAula, setApprovingBatchAula] = useState<boolean>(false);
 
   const diaInicial = useMemo((): DiaGradeKey => {
     const info = getDiaSemanaPorData(hojeSaoPaulo).curto;
@@ -120,7 +135,22 @@ export function AulasGradeChamada({
   }, [hojeSaoPaulo]);
 
   const [selectedDay, setSelectedDay] = useState<DiaGradeKey>(diaInicial);
-  const [selectedTurmaId, setSelectedTurmaId] = useState<string>("");
+  const [selectedTurmaId, setSelectedTurmaId] = useState<string>(initialTurmaId || "");
+
+  const isInstrutor = activeRole === "INSTRUTOR";
+
+  useEffect(() => {
+    if (isInstrutor) {
+      setSelectedDate(hojeSaoPaulo);
+      setSelectedDay(diaInicial);
+    }
+  }, [isInstrutor, hojeSaoPaulo, diaInicial]);
+
+  useEffect(() => {
+    if (initialTurmaId) {
+      setSelectedTurmaId(initialTurmaId);
+    }
+  }, [initialTurmaId]);
   const [chamadaIniciada, setChamadaIniciada] = useState<boolean>(true);
   const [searchAluno, setSearchAluno] = useState<string>("");
   const [filtroChamada, setFiltroChamada] = useState<"TODOS" | "PENDENTES" | "PRESENTES" | "EXCEDENTES">("TODOS");
@@ -140,14 +170,15 @@ export function AulasGradeChamada({
 
   // Turmas cadastradas no sistema filtradas pelo dia selecionado e ordenadas cronologicamente
   const aulasDoDia = useMemo(() => {
+    const diaFiltro = isInstrutor ? diaDaDataSelecionada.curto : selectedDay;
     return turmas
-      .filter((t) => Array.isArray(t.diasSemana) && t.diasSemana.includes(selectedDay))
+      .filter((t) => Array.isArray(t.diasSemana) && t.diasSemana.includes(diaFiltro))
       .sort((a, b) => {
         const ha = extrairInicioFimHorario(a.horario);
         const hb = extrairInicioFimHorario(b.horario);
         return ha.inicioMin - hb.inicioMin;
       });
-  }, [turmas, selectedDay]);
+  }, [turmas, selectedDay, isInstrutor, diaDaDataSelecionada.curto]);
 
   // Aula ativa selecionada (com fallback automático para a aula em andamento ou primeira aula do dia)
   const activeTurma = useMemo(() => {
@@ -383,41 +414,50 @@ export function AulasGradeChamada({
           <div className="flex flex-wrap items-center gap-2">
             <Calendar className="w-4 h-4 text-amber-500 shrink-0" />
             <h2 className="text-base sm:text-lg font-black text-white tracking-tight">
-              Grade de Aulas da Academia
+              {isInstrutor ? "Minhas Turmas de Hoje & Chamada" : "Grade de Aulas da Academia"}
             </h2>
           </div>
           <p className="text-xs text-zinc-400">
-            Aulas mistas · Todos os níveis · Participação conforme plano semanal do aluno
+            {isInstrutor
+              ? "Suas turmas programadas para hoje com chamada rápida e aprovação de check-ins"
+              : "Aulas mistas · Todos os níveis · Participação conforme plano semanal do aluno"}
           </p>
           <p className="text-[11px] font-mono text-zinc-500 tabular-nums">
-            Semana ativa (Brasília): {formatarDataBR(intervaloSemana.inicioSemana)} a{" "}
-            {formatarDataBR(intervaloSemana.fimSemana)}
+            {isInstrutor
+              ? `Hoje (Brasília): ${diaDaDataSelecionada.completo}, ${formatarDataBR(hojeSaoPaulo)}`
+              : `Semana ativa (Brasília): ${formatarDataBR(intervaloSemana.inicioSemana)} a ${formatarDataBR(intervaloSemana.fimSemana)}`}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-1.5">
-            <label htmlFor="grade-data-input" className="text-[11px] font-mono text-zinc-400">
-              Data:
-            </label>
-            <input
-              id="grade-data-input"
-              type="date"
-              value={selectedDate}
-              onChange={(e) => handleChangeDate(e.target.value)}
-              className="bg-transparent text-xs font-mono font-bold text-white focus:outline-none"
-            />
+        {!isInstrutor ? (
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-1.5">
+              <label htmlFor="grade-data-input" className="text-[11px] font-mono text-zinc-400">
+                Data:
+              </label>
+              <input
+                id="grade-data-input"
+                type="date"
+                value={selectedDate}
+                onChange={(e) => handleChangeDate(e.target.value)}
+                className="bg-transparent text-xs font-mono font-bold text-white focus:outline-none"
+              />
+            </div>
+            {!isDataHoje && (
+              <button
+                type="button"
+                onClick={() => handleChangeDate(hojeSaoPaulo)}
+                className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-amber-400 transition-colors whitespace-nowrap"
+              >
+                Voltar para hoje
+              </button>
+            )}
           </div>
-          {!isDataHoje && (
-            <button
-              type="button"
-              onClick={() => handleChangeDate(hojeSaoPaulo)}
-              className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-semibold text-amber-400 transition-colors whitespace-nowrap"
-            >
-              Voltar para hoje
-            </button>
-          )}
-        </div>
+        ) : (
+          <div className="px-3 py-2 rounded-xl bg-amber-950/30 border border-amber-800/50 text-xs font-mono font-bold text-amber-300 shrink-0">
+            Hoje · {formatarDataBR(hojeSaoPaulo)}
+          </div>
+        )}
       </div>
 
       {/* Aviso caso a data selecionada no calendário seja domingo */}
@@ -425,53 +465,58 @@ export function AulasGradeChamada({
         <div className="p-3 bg-amber-950/30 border border-amber-800/50 rounded-xl flex items-center gap-2.5 text-xs text-amber-300">
           <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
           <span>
-            A data selecionada ({formatarDataBR(selectedDate)}) é domingo. A grade abaixo exibe as aulas de <strong>{selectedDay}</strong>; selecione outro dia ou altere a data para registrar chamada.
+            {isInstrutor
+              ? `Hoje (${formatarDataBR(selectedDate)}) é domingo. Você não possui turmas regulares programadas para hoje.`
+              : `A data selecionada (${formatarDataBR(selectedDate)}) é domingo. A grade abaixo exibe as aulas de ${selectedDay}; selecione outro dia ou altere a data para registrar chamada.`}
           </span>
         </div>
       )}
 
       {/* Layout responsivo 2 colunas no desktop (Grade à esquerda, Chamada à direita) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-        {/* COLUNA ESQUERDA: GRADE DE AULAS SEMANAL (Seg a Sáb) */}
+        {/* COLUNA ESQUERDA: GRADE DE AULAS SEMANAL (Seg a Sáb para Admin) ou TURMAS DE HOJE (Instrutor) */}
         <section className="xl:col-span-5 bg-zinc-950 border border-zinc-900 rounded-2xl p-4 space-y-4">
-          {/* Abas Seg a Sáb */}
-          <div className="grid grid-cols-6 gap-1 p-1 bg-zinc-900/90 border border-zinc-800 rounded-xl">
-            {DIAS_GRADE_ORDENADOS.map((dia) => {
-              const ativo = selectedDay === dia.key;
-              const qtdAulasDia = turmas.filter(
-                (t) => Array.isArray(t.diasSemana) && t.diasSemana.includes(dia.key)
-              ).length;
+          {!isInstrutor && (
+            <div className="grid grid-cols-6 gap-1 p-1 bg-zinc-900/90 border border-zinc-800 rounded-xl">
+              {DIAS_GRADE_ORDENADOS.map((dia) => {
+                const ativo = selectedDay === dia.key;
+                const qtdAulasDia = turmas.filter(
+                  (t) => Array.isArray(t.diasSemana) && t.diasSemana.includes(dia.key)
+                ).length;
 
-              return (
-                <button
-                  key={dia.key}
-                  type="button"
-                  onClick={() => handleSelectDay(dia.key)}
-                  className={`py-2 px-1 rounded-lg text-xs font-bold transition-colors flex flex-col items-center justify-center leading-tight cursor-pointer ${
-                    ativo
-                      ? "bg-red-800 text-white shadow-sm"
-                      : "text-zinc-400 hover:text-white hover:bg-zinc-800/60"
-                  }`}
-                >
-                  <span>{dia.abreviacao}</span>
-                  <span
-                    className={`text-[10px] font-mono tabular-nums mt-0.5 ${
-                      ativo ? "text-amber-300" : "text-zinc-500"
+                return (
+                  <button
+                    key={dia.key}
+                    type="button"
+                    onClick={() => handleSelectDay(dia.key)}
+                    className={`py-2 px-1 rounded-lg text-xs font-bold transition-colors flex flex-col items-center justify-center leading-tight cursor-pointer ${
+                      ativo
+                        ? "bg-red-800 text-white shadow-sm"
+                        : "text-zinc-400 hover:text-white hover:bg-zinc-800/60"
                     }`}
                   >
-                    {qtdAulasDia}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+                    <span>{dia.abreviacao}</span>
+                    <span
+                      className={`text-[10px] font-mono tabular-nums mt-0.5 ${
+                        ativo ? "text-amber-300" : "text-zinc-500"
+                      }`}
+                    >
+                      {qtdAulasDia}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           <div className="flex items-center justify-between text-xs border-b border-zinc-900 pb-2">
             <span className="font-bold text-white">
-              {DIAS_GRADE_ORDENADOS.find((d) => d.key === selectedDay)?.completo}
+              {isInstrutor
+                ? `Suas Turmas de Hoje (${diaDaDataSelecionada.completo})`
+                : DIAS_GRADE_ORDENADOS.find((d) => d.key === selectedDay)?.completo}
             </span>
             <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
-              {aulasDoDia.length} {aulasDoDia.length === 1 ? "aula cadastrada" : "aulas cadastradas"}
+              {aulasDoDia.length} {aulasDoDia.length === 1 ? "aula" : "aulas"}
             </span>
           </div>
 
@@ -481,10 +526,14 @@ export function AulasGradeChamada({
               <div className="py-10 px-4 text-center bg-zinc-900/40 border border-zinc-900 rounded-xl space-y-1.5">
                 <Clock className="w-6 h-6 text-zinc-600 mx-auto" />
                 <p className="text-xs font-semibold text-zinc-300">
-                  Nenhuma aula cadastrada para {selectedDay}
+                  {isInstrutor
+                    ? "Você não possui turmas programadas para hoje"
+                    : `Nenhuma aula cadastrada para ${selectedDay}`}
                 </p>
                 <p className="text-[11px] text-zinc-500">
-                  As aulas exibidas aqui utilizam exclusivamente os horários oficiais cadastrados no sistema.
+                  {isInstrutor
+                    ? "Quando houver aulas vinculadas ao seu perfil para o dia de hoje, elas aparecerão aqui automaticamente."
+                    : "As aulas exibidas aqui utilizam exclusivamente os horários oficiais cadastrados no sistema."}
                 </p>
               </div>
             ) : (
@@ -659,25 +708,106 @@ export function AulasGradeChamada({
                 </div>
               </div>
 
-              {/* Aviso de check-ins pelo celular aguardando aprovação */}
+              {/* Aviso de check-ins pelo celular aguardando aprovação (com aprovação em lote na aula) */}
               {indicadores.checkinsMobilePendentes > 0 && (
-                <div className="p-3 rounded-xl bg-amber-950/25 border border-amber-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="p-3 rounded-xl bg-amber-950/25 border border-amber-800/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
                   <div className="flex items-center gap-2 text-amber-300">
                     <ShieldAlert className="w-4 h-4 text-amber-400 shrink-0" />
                     <span>
                       Há <strong className="font-mono">{indicadores.checkinsMobilePendentes}</strong>{" "}
-                      solicitação(ões) de check-in pendente(s) para esta aula (não contam como frequência até serem aprovadas).
+                      check-in(s) pendente(s) nesta aula.
                     </span>
                   </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onDecideCheckinBatch && (
+                      <button
+                        type="button"
+                        disabled={approvingBatchAula}
+                        onClick={async () => {
+                          const pendentesIds = linhasChamada
+                            .filter((l) => l.pendenteCheckinNestaAula && l.registroAula)
+                            .map((l) => l.registroAula!.id);
+                          if (pendentesIds.length === 0) return;
+                          setApprovingBatchAula(true);
+                          try {
+                            const qtd = await onDecideCheckinBatch(pendentesIds, "APPROVED");
+                            setAlertaFeedback({
+                              tipo: "success",
+                              titulo: "Aprovação em lote concluída",
+                              mensagem: `${qtd} check-in(s) pendente(s) desta aula aprovado(s) de uma só vez.`,
+                            });
+                          } catch (err: any) {
+                            setAlertaFeedback({
+                              tipo: "error",
+                              titulo: "Erro na aprovação em lote",
+                              mensagem: err?.message || "Falha ao aprovar em lote no Firestore.",
+                            });
+                          } finally {
+                            setApprovingBatchAula(false);
+                          }
+                        }}
+                        className="min-h-[38px] px-3 py-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs font-black uppercase cursor-pointer"
+                      >
+                        {approvingBatchAula
+                          ? "Aprovando..."
+                          : `Aprovar todos (${indicadores.checkinsMobilePendentes})`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onIrParaHomologacao("PENDING")}
+                      className="text-[11px] font-bold text-amber-400 hover:text-amber-300 underline whitespace-nowrap cursor-pointer"
+                    >
+                      Abrir Homologação
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Alternador Chamada Rápida (Lote) vs Individual */}
+              {onSalvarChamadaEmLote && (
+                <div className="grid grid-cols-2 gap-2 p-1 bg-zinc-900 border border-zinc-800 rounded-xl">
                   <button
                     type="button"
-                    onClick={() => onIrParaHomologacao("PENDING")}
-                    className="text-[11px] font-bold text-amber-400 hover:text-amber-300 underline whitespace-nowrap self-start sm:self-auto cursor-pointer"
+                    onClick={() => setModoChamadaGrade("RAPIDA")}
+                    className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-black uppercase tracking-wide cursor-pointer transition-colors ${
+                      modoChamadaGrade === "RAPIDA"
+                        ? "bg-amber-600 text-black"
+                        : "text-zinc-300 hover:text-white"
+                    }`}
                   >
-                    Abrir Homologação
+                    Chamada Rápida (Lote)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setModoChamadaGrade("INDIVIDUAL")}
+                    className={`min-h-[42px] px-3 py-2 rounded-lg text-xs font-black uppercase tracking-wide cursor-pointer transition-colors ${
+                      modoChamadaGrade === "INDIVIDUAL"
+                        ? "bg-red-800 text-white"
+                        : "text-zinc-300 hover:text-white"
+                    }`}
+                  >
+                    Chamada Individual
                   </button>
                 </div>
               )}
+
+              {onSalvarChamadaEmLote && modoChamadaGrade === "RAPIDA" ? (
+                <ChamadaRapida
+                  alunos={alunos}
+                  turmas={turmas}
+                  presencas={presencas}
+                  activeRole={activeRole}
+                  selectedTurmaId={activeTurma.id}
+                  selectedDate={selectedDate}
+                  onChangeTurmaId={(id) => setSelectedTurmaId(id)}
+                  onChangeDate={(d) => handleChangeDate(d)}
+                  onSalvarChamadaEmLote={onSalvarChamadaEmLote}
+                  onAbrirFichaAluno={onAbrirFichaAluno}
+                  compactHeader
+                />
+              ) : (
+                <>
 
               {/* Feedback de gravação / Alerta de excedente */}
               {alertaFeedback && (
@@ -795,9 +925,20 @@ export function AulasGradeChamada({
                                       {obterIniciais(aluno.nome)}
                                     </div>
                                     <div className="min-w-0">
-                                      <p className="font-semibold text-white truncate max-w-[180px]">
-                                        {aluno.nome}
-                                      </p>
+                                      {onAbrirFichaAluno ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onAbrirFichaAluno(aluno)}
+                                          title="Abrir Ficha 360 do aluno"
+                                          className="font-semibold text-white hover:text-amber-400 hover:underline truncate max-w-[180px] block text-left cursor-pointer"
+                                        >
+                                          {aluno.nome}
+                                        </button>
+                                      ) : (
+                                        <p className="font-semibold text-white truncate max-w-[180px]">
+                                          {aluno.nome}
+                                        </p>
+                                      )}
                                       {resumoSemana.excedeu && (
                                         <span className="text-[10px] font-semibold text-amber-400 flex items-center gap-1">
                                           <AlertTriangle className="w-3 h-3" />
@@ -1003,9 +1144,20 @@ export function AulasGradeChamada({
                                   {obterIniciais(aluno.nome)}
                                 </div>
                                 <div className="min-w-0">
-                                  <p className="text-xs font-bold text-white truncate">
-                                    {aluno.nome}
-                                  </p>
+                                  {onAbrirFichaAluno ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onAbrirFichaAluno(aluno)}
+                                      title="Abrir Ficha 360 do aluno"
+                                      className="text-xs font-bold text-white hover:text-amber-400 hover:underline truncate block text-left cursor-pointer"
+                                    >
+                                      {aluno.nome}
+                                    </button>
+                                  ) : (
+                                    <p className="text-xs font-bold text-white truncate">
+                                      {aluno.nome}
+                                    </p>
+                                  )}
                                   <p className="text-[11px] font-mono text-zinc-400">
                                     {resumoSemana.plano.label}
                                   </p>
@@ -1143,6 +1295,8 @@ export function AulasGradeChamada({
                       }
                     )}
                   </div>
+                </>
+              )}
                 </>
               )}
             </>

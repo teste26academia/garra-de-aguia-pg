@@ -14,11 +14,16 @@ import {
   CheckCircle2,
   ChevronRight,
   Info,
-  CalendarDays
+  CalendarDays,
+  ClipboardCheck,
+  CheckSquare,
+  Square
 } from "lucide-react";
 import InstructorPanel from "./InstructorPanel";
 import StudentPanel from "./StudentPanel";
+import { ChamadaRapida, ChamadaRapidaBatchPayload } from "./ChamadaRapida";
 import { Aluno, Turma, Presenca, Pagamento, HistoricoCorrecaoPresenca } from "../types";
+import { getDataHojeSaoPaulo, isPresencaPendente } from "../utils/frequenciaSemanal";
 
 interface PresencasProps {
   activeRole: string;
@@ -33,6 +38,12 @@ interface PresencasProps {
   studentStatusMsg: string;
   handleStudentCheckin: () => void;
   handleDecideCheckin: (id: string, status: "APPROVED" | "REJECTED") => Promise<void> | void;
+  onDecideCheckinBatch?: (ids: string[], status: "APPROVED" | "REJECTED") => Promise<number>;
+  onSalvarChamadaEmLote?: (payload: ChamadaRapidaBatchPayload) => Promise<{
+    salvos: number;
+    atualizados: number;
+    ignorados: number;
+  }>;
   onUpdatePresenca?: (presId: string, updates: Partial<Presenca>, isAutoApprove?: boolean) => Promise<void> | void;
   handleAddPresenca: (p: any) => void;
   handleUpdateGraduacao: (gradId: string, notaTec: number, notaPhil: number, status: "A provado" | "Aprovado" | "Pendente") => void;
@@ -41,6 +52,8 @@ interface PresencasProps {
   pagamentos: Pagamento[];
   handleSolicitarPresenca: (turmaId: string, data: string) => void;
   onAbrirAulasGrade?: () => void;
+  onAbrirFichaAluno?: (aluno: Aluno) => void;
+  chavePix?: string;
 }
 
 // Auxiliar: Formatação de data brasileira por extenso com dia da semana
@@ -173,6 +186,8 @@ export function Presencas({
   studentStatusMsg,
   handleStudentCheckin,
   handleDecideCheckin,
+  onDecideCheckinBatch,
+  onSalvarChamadaEmLote,
   onUpdatePresenca,
   handleAddPresenca,
   handleUpdateGraduacao,
@@ -180,8 +195,26 @@ export function Presencas({
   defaultStudentTurma,
   pagamentos,
   handleSolicitarPresenca,
-  onAbrirAulasGrade
+  onAbrirAulasGrade,
+  onAbrirFichaAluno,
+  chavePix,
 }: PresencasProps) {
+  const mesAtualSp = getDataHojeSaoPaulo().slice(0, 7);
+
+  // Modo interno dentro de Presenças (sem criar aba nova): Homologação & Mês | Chamada Rápida
+  const [modoPresencas, setModoPresencas] = useState<"HOMOLOGACAO" | "CHAMADA_RAPIDA">(
+    activeRole === "INSTRUTOR" ? "CHAMADA_RAPIDA" : "HOMOLOGACAO"
+  );
+  React.useEffect(() => {
+    if (activeRole === "INSTRUTOR") {
+      setModoPresencas("CHAMADA_RAPIDA");
+    }
+  }, [activeRole]);
+  const [mesFiltro, setMesFiltro] = useState<string>(mesAtualSp);
+  const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
+  const [processingBatch, setProcessingBatch] = useState<boolean>(false);
+  const [showBancaLegacy, setShowBancaLegacy] = useState<boolean>(false);
+
   // Estado para Modal de Correção de Presença
   const [editingPresenca, setEditingPresenca] = useState<Presenca | null>(null);
   const [editData, setEditData] = useState<string>("");
@@ -293,6 +326,46 @@ export function Presencas({
     }
   };
 
+  // Seleção e Aprovação / Rejeição em lote de presenças pendentes
+  const togglePendingSelect = (presId: string) => {
+    setSelectedPendingIds((prev) =>
+      prev.includes(presId) ? prev.filter((id) => id !== presId) : [...prev, presId]
+    );
+  };
+
+  const handleBatchDecision = async (status: "APPROVED" | "REJECTED", targetIds: string[]) => {
+    if (processingBatch || targetIds.length === 0) return;
+    setProcessingBatch(true);
+    try {
+      let count = 0;
+      if (onDecideCheckinBatch) {
+        count = await onDecideCheckinBatch(targetIds, status);
+      } else {
+        for (const id of targetIds) {
+          await handleDecideCheckin(id, status);
+          count++;
+        }
+      }
+      setSelectedPendingIds([]);
+      setGlobalFeedback({
+        type: "success",
+        text:
+          status === "APPROVED"
+            ? `${count} presença(s) aprovada(s) em lote com histórico registrado!`
+            : `${count} presença(s) rejeitada(s) em lote!`,
+      });
+      setTimeout(() => setGlobalFeedback(null), 5000);
+    } catch (err: any) {
+      setGlobalFeedback({
+        type: "error",
+        text: `Erro na operação em lote: ${err?.message || "Falha ao atualizar no Firestore."}`,
+      });
+      setTimeout(() => setGlobalFeedback(null), 6000);
+    } finally {
+      setProcessingBatch(false);
+    }
+  };
+
   // Atalhos rápidos para data
   const setQuickDate = (diasAtras: number) => {
     const d = new Date();
@@ -335,64 +408,304 @@ export function Presencas({
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b border-zinc-900">
             <div className="text-left">
-              <h2 className="text-base font-black font-sans text-white uppercase tracking-wider">Homologação de Presenças</h2>
-              <p className="text-[10px] text-zinc-400">Aprovação, auditoria regulamentar de check-ins digitais e rastreabilidade marcial</p>
+              <h2 className="text-base font-black font-sans text-white uppercase tracking-wider">Presenças &amp; Chamada Rápida</h2>
+              <p className="text-[10px] text-zinc-400">Chamada em lote por turma, filtro mensal e aprovação em lote</p>
             </div>
-            {onAbrirAulasGrade && (
-              <button
-                type="button"
-                onClick={onAbrirAulasGrade}
-                className="inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-amber-500/40 text-amber-400 text-xs font-bold transition-colors shrink-0"
-              >
-                <CalendarDays className="w-4 h-4 text-amber-400" />
-                <span>Abrir Grade &amp; Chamada</span>
-              </button>
-            )}
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onAbrirAulasGrade && (
+                <button
+                  type="button"
+                  onClick={onAbrirAulasGrade}
+                  className="min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-amber-500/40 text-amber-400 text-xs font-bold transition-colors cursor-pointer"
+                >
+                  <CalendarDays className="w-4 h-4 text-amber-400" />
+                  <span>Grade &amp; Chamada</span>
+                </button>
+              )}
+            </div>
           </div>
 
-          {/* Filter Pills with Counters */}
-          <div className="flex justify-between p-1 bg-[#141414] border border-zinc-900 rounded-xl text-[9px] font-black uppercase font-mono">
+          {/* Seletor rápido de modo dentro de Presenças (botões grandes mobile-friendly) */}
+          <div className="grid grid-cols-2 gap-2 p-1.5 bg-[#141414] border border-zinc-900 rounded-2xl">
             <button
-              onClick={() => setPresenceFilter("PENDING")}
-              className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all ${presenceFilter === "PENDING" ? "bg-red-800 text-white shadow-md shadow-red-950/50" : "text-zinc-500 hover:text-zinc-300"}`}
+              type="button"
+              onClick={() => setModoPresencas("HOMOLOGACAO")}
+              className={`min-h-[46px] px-3 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wide flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                modoPresencas === "HOMOLOGACAO"
+                  ? "bg-red-800 text-white shadow-md"
+                  : "text-zinc-400 hover:text-white hover:bg-zinc-900"
+              }`}
             >
-              Pendentes <span className="bg-red-950 text-red-400 px-1.5 py-0.5 rounded-full text-[8.5px] font-bold font-mono">{presencas.filter(p => p.status === "PENDING").length}</span>
+              <ShieldCheck className="w-4 h-4 shrink-0" />
+              <span>Homologação &amp; Mês</span>
             </button>
             <button
-              onClick={() => setPresenceFilter("APPROVED")}
-              className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all ${presenceFilter === "APPROVED" ? "bg-red-800 text-white shadow-md shadow-red-950/50" : "text-zinc-500 hover:text-zinc-300"}`}
+              type="button"
+              onClick={() => setModoPresencas("CHAMADA_RAPIDA")}
+              className={`min-h-[46px] px-3 py-2.5 rounded-xl text-xs sm:text-sm font-black uppercase tracking-wide flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                modoPresencas === "CHAMADA_RAPIDA"
+                  ? "bg-amber-600 text-black shadow-md"
+                  : "text-zinc-300 hover:text-white hover:bg-zinc-900"
+              }`}
             >
-              Aprovadas <span className="bg-emerald-950 text-emerald-400 px-1.5 py-0.5 rounded-full text-[8.5px] font-bold font-mono">{presencas.filter(p => p.status === "APPROVED" || p.status === "Presente").length}</span>
-            </button>
-            <button
-              onClick={() => setPresenceFilter("REJECTED")}
-              className={`flex-1 py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all ${presenceFilter === "REJECTED" ? "bg-red-800 text-white shadow-md shadow-red-950/50" : "text-zinc-500 hover:text-zinc-300"}`}
-            >
-              Rejeitadas <span className="bg-red-950 text-red-500 px-1.5 py-0.5 rounded-full text-[8.5px] font-bold font-mono">{presencas.filter(p => p.status === "REJECTED" || p.status === "Faltou").length}</span>
+              <ClipboardCheck className="w-4 h-4 shrink-0" />
+              <span>Chamada Rápida</span>
             </button>
           </div>
 
-          {/* Check-ins lists */}
-          <div className="space-y-3">
-            {presencas
-              .filter(p => {
-                if (presenceFilter === "PENDING") return p.status === "PENDING";
-                if (presenceFilter === "APPROVED") return p.status === "APPROVED" || p.status === "Presente";
-                return p.status === "REJECTED" || p.status === "Faltou";
-              })
-              .length === 0 ? (
-                <div className="p-8 bg-zinc-950/60 border border-zinc-900 rounded-2xl text-center space-y-1">
-                  <p className="text-xs text-zinc-400 font-mono">Nenhuma solicitação de presença encontrada nesta aba.</p>
-                  <p className="text-[10px] text-zinc-600">Novos check-ins enviados pelos alunos aparecerão automaticamente aqui.</p>
-                </div>
+          {modoPresencas === "CHAMADA_RAPIDA" ? (
+            <div className="space-y-4">
+              {onSalvarChamadaEmLote ? (
+                <ChamadaRapida
+                  alunos={alunos}
+                  turmas={turmas}
+                  presencas={presencas}
+                  activeRole={activeRole}
+                  onSalvarChamadaEmLote={onSalvarChamadaEmLote}
+                  onAbrirFichaAluno={onAbrirFichaAluno}
+                />
               ) : (
-                presencas
-                  .filter(p => {
-                    if (presenceFilter === "PENDING") return p.status === "PENDING";
-                    if (presenceFilter === "APPROVED") return p.status === "APPROVED" || p.status === "Presente";
-                    return p.status === "REJECTED" || p.status === "Faltou";
-                  })
-                  .map(p => {
+                <InstructorPanel
+                  alunos={alunos}
+                  turmas={turmas}
+                  presencas={presencas}
+                  graduacoes={graduacoes}
+                  onAddPresenca={handleAddPresenca}
+                  onUpdateGraduacao={handleUpdateGraduacao}
+                  onDecideCheckin={handleDecideCheckin}
+                />
+              )}
+            </div>
+          ) : (
+            (() => {
+              const presencasDoMesBase =
+                mesFiltro === "ALL"
+                  ? presencas
+                  : presencas.filter((p) => (p.data || "").startsWith(mesFiltro));
+
+              const totalMesPresencas = presencasDoMesBase.filter(
+                (p) => p.status === "APPROVED" || p.status === "Presente"
+              ).length;
+              const totalMesFaltas = presencasDoMesBase.filter(
+                (p) => p.status === "REJECTED" || p.status === "Faltou"
+              ).length;
+              const totalMesPendentes = presencasDoMesBase.filter(
+                (p) => isPresencaPendente(p.status)
+              ).length;
+
+              const totalPendentesForaDoMes =
+                mesFiltro === "ALL"
+                  ? 0
+                  : presencas.filter(
+                      (p) =>
+                        isPresencaPendente(p.status) &&
+                        !(p.data || "").startsWith(mesFiltro)
+                    ).length;
+
+              const listaOrdenada = [...presencasDoMesBase]
+                .filter((p) => {
+                  if (presenceFilter === "PENDING") return isPresencaPendente(p.status);
+                  if (presenceFilter === "APPROVED") return p.status === "APPROVED" || p.status === "Presente";
+                  return p.status === "REJECTED" || p.status === "Faltou";
+                })
+                .sort((a, b) => {
+                  const cmpData = (b.data || "").localeCompare(a.data || "");
+                  if (cmpData !== 0) return cmpData;
+                  return (b.createdAt || b.aprovadoEm || b.id || "").localeCompare(
+                    a.createdAt || a.aprovadoEm || a.id || ""
+                  );
+                });
+
+              const idsPendentesVisiveis = listaOrdenada
+                .filter((p) => isPresencaPendente(p.status))
+                .map((p) => p.id);
+              const idsSelecionadosValidos = selectedPendingIds.filter((id) =>
+                idsPendentesVisiveis.includes(id)
+              );
+              const todasSelecionadas =
+                idsPendentesVisiveis.length > 0 &&
+                idsSelecionadosValidos.length === idsPendentesVisiveis.length;
+
+              return (
+                <div className="space-y-4">
+                  {/* FILTRO POR MÊS + RESUMO DO MÊS */}
+                  <div className="bg-zinc-950 border border-zinc-900 rounded-2xl p-3.5 sm:p-4 space-y-3">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                      <div className="flex items-center gap-2">
+                        <Calendar className="w-4 h-4 text-amber-500 shrink-0" />
+                        <span className="text-xs font-black uppercase tracking-wider text-white">
+                          Filtro &amp; Resumo do Mês
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="month"
+                          value={mesFiltro === "ALL" ? "" : mesFiltro}
+                          onChange={(e) => {
+                            setMesFiltro(e.target.value || "ALL");
+                            setSelectedPendingIds([]);
+                          }}
+                          className="min-h-[40px] bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-1.5 text-xs font-mono font-bold text-white focus:outline-none focus:border-amber-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMesFiltro(mesAtualSp);
+                            setSelectedPendingIds([]);
+                          }}
+                          className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                            mesFiltro === mesAtualSp
+                              ? "bg-amber-600 border-amber-500 text-black"
+                              : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-white"
+                          }`}
+                        >
+                          Mês Atual
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMesFiltro("ALL");
+                            setSelectedPendingIds([]);
+                          }}
+                          className={`min-h-[40px] px-3 py-1.5 rounded-xl text-xs font-bold border cursor-pointer ${
+                            mesFiltro === "ALL"
+                              ? "bg-red-800 border-red-700 text-white"
+                              : "bg-zinc-900 border-zinc-800 text-zinc-300 hover:text-white"
+                          }`}
+                        >
+                          Todos
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Cards de Resumo do Mês */}
+                    <div className="grid grid-cols-3 gap-2.5 text-center font-mono">
+                      <div className="bg-emerald-950/25 border border-emerald-900/50 rounded-xl p-2.5">
+                        <span className="text-[9.5px] uppercase text-zinc-400 block">Presenças</span>
+                        <span className="text-lg sm:text-xl font-black text-emerald-400">{totalMesPresencas}</span>
+                      </div>
+                      <div className="bg-red-950/25 border border-red-900/50 rounded-xl p-2.5">
+                        <span className="text-[9.5px] uppercase text-zinc-400 block">Faltas / Rej.</span>
+                        <span className="text-lg sm:text-xl font-black text-red-400">{totalMesFaltas}</span>
+                      </div>
+                      <div className="bg-amber-950/25 border border-amber-900/50 rounded-xl p-2.5">
+                        <span className="text-[9.5px] uppercase text-zinc-400 block">Pendentes</span>
+                        <span className="text-lg sm:text-xl font-black text-amber-400">{totalMesPendentes}</span>
+                      </div>
+                    </div>
+
+                    {totalPendentesForaDoMes > 0 && presenceFilter === "PENDING" && (
+                      <div className="bg-amber-950/30 border border-amber-800/50 rounded-xl p-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <span className="text-amber-300 font-mono">
+                          Há <strong>{totalPendentesForaDoMes}</strong> presença(s) pendente(s) em outros meses.
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setMesFiltro("ALL")}
+                          className="min-h-[36px] px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-black font-black text-xs uppercase cursor-pointer self-start sm:self-auto"
+                        >
+                          Ver todos os meses
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Filter Pills with Counters (Botões grandes mobile-friendly) */}
+                  <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-[#141414] border border-zinc-900 rounded-xl text-[10px] sm:text-xs font-black uppercase font-mono">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPresenceFilter("PENDING");
+                        setSelectedPendingIds([]);
+                      }}
+                      className={`min-h-[44px] py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${presenceFilter === "PENDING" ? "bg-red-800 text-white shadow-md shadow-red-950/50" : "text-zinc-400 hover:text-white"}`}
+                    >
+                      <span>Pendentes</span>
+                      <span className="bg-red-950 text-red-300 px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono">{totalMesPendentes}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPresenceFilter("APPROVED");
+                        setSelectedPendingIds([]);
+                      }}
+                      className={`min-h-[44px] py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${presenceFilter === "APPROVED" ? "bg-red-800 text-white shadow-md shadow-red-950/50" : "text-zinc-400 hover:text-white"}`}
+                    >
+                      <span>Aprovadas</span>
+                      <span className="bg-emerald-950 text-emerald-300 px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono">{totalMesPresencas}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPresenceFilter("REJECTED");
+                        setSelectedPendingIds([]);
+                      }}
+                      className={`min-h-[44px] py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 transition-all cursor-pointer ${presenceFilter === "REJECTED" ? "bg-red-800 text-white shadow-md shadow-red-950/50" : "text-zinc-400 hover:text-white"}`}
+                    >
+                      <span>Faltas/Rej.</span>
+                      <span className="bg-red-950 text-red-300 px-1.5 py-0.5 rounded-full text-[10px] font-bold font-mono">{totalMesFaltas}</span>
+                    </button>
+                  </div>
+
+                  {/* Barra de Aprovação / Rejeição em Lote (Pendentes) */}
+                  {presenceFilter === "PENDING" && idsPendentesVisiveis.length > 0 && (
+                    <div className="bg-zinc-950 border border-amber-800/50 rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-lg">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedPendingIds(todasSelecionadas ? [] : idsPendentesVisiveis)
+                        }
+                        className="min-h-[42px] px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-xs font-bold text-white flex items-center gap-2 cursor-pointer self-start sm:self-auto"
+                      >
+                        {todasSelecionadas ? (
+                          <CheckSquare className="w-4 h-4 text-amber-400" />
+                        ) : (
+                          <Square className="w-4 h-4 text-zinc-400" />
+                        )}
+                        <span>
+                          {todasSelecionadas
+                            ? `Desmarcar todas (${idsPendentesVisiveis.length})`
+                            : `Selecionar todas (${idsPendentesVisiveis.length})`}
+                        </span>
+                      </button>
+
+                      <div className="grid grid-cols-2 sm:flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={processingBatch || idsSelecionadosValidos.length === 0}
+                          onClick={() => handleBatchDecision("APPROVED", idsSelecionadosValidos)}
+                          className="min-h-[44px] px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <Check className="w-4 h-4 shrink-0" />
+                          <span>
+                            {processingBatch
+                              ? "Salvando..."
+                              : `Aprovar (${idsSelecionadosValidos.length})`}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={processingBatch || idsSelecionadosValidos.length === 0}
+                          onClick={() => handleBatchDecision("REJECTED", idsSelecionadosValidos)}
+                          className="min-h-[44px] px-4 py-2 rounded-xl bg-red-800 hover:bg-red-700 disabled:opacity-40 text-white text-xs font-black uppercase tracking-wider cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <X className="w-4 h-4 shrink-0" />
+                          <span>Rejeitar ({idsSelecionadosValidos.length})</span>
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Check-ins lists (ordenados da mais recente para a mais antiga) */}
+                  <div className="space-y-3">
+                    {listaOrdenada.length === 0 ? (
+                      <div className="p-8 bg-zinc-950/60 border border-zinc-900 rounded-2xl text-center space-y-1">
+                        <p className="text-xs text-zinc-400 font-mono">Nenhuma presença encontrada para o filtro/mês selecionado.</p>
+                        <p className="text-[10px] text-zinc-600">Altere o mês ou use a Chamada Rápida acima.</p>
+                      </div>
+                    ) : (
+                      listaOrdenada.map(p => {
                     const dataInfo = formatarDataCompletaBR(p.data);
                     const turmaRel = turmas.find(t => t.id === p.turmaId);
                     const alunoRel = alunos.find(a => a.id === p.alunoId);
@@ -412,20 +725,62 @@ export function Presencas({
                         )}
 
                         {/* Identificação do Aluno e Dados de Treino */}
-                        <div className="flex items-start sm:items-center gap-3.5 pl-1.5">
+                        <div className="flex items-start sm:items-center gap-3 pl-1.5">
+                          {/* Checkbox de seleção em lote para presenças pendentes */}
+                          {isPresencaPendente(p.status) && (
+                            <button
+                              type="button"
+                              onClick={() => togglePendingSelect(p.id)}
+                              aria-label={`Selecionar presença de ${p.alunoNome || "aluno"}`}
+                              className="min-w-[36px] min-h-[36px] rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 flex items-center justify-center shrink-0 cursor-pointer"
+                            >
+                              {selectedPendingIds.includes(p.id) ? (
+                                <CheckSquare className="w-5 h-5 text-amber-400" />
+                              ) : (
+                                <Square className="w-5 h-5 text-zinc-500" />
+                              )}
+                            </button>
+                          )}
+
                           {/* Avatar do Aluno */}
-                          <div className="w-11 h-11 rounded-2xl bg-zinc-900 border border-amber-500/40 flex items-center justify-center text-sm font-black text-amber-400 uppercase flex-shrink-0 overflow-hidden shadow-inner">
-                            {alunoRel?.foto ? (
-                              <img src={alunoRel.foto} alt={p.alunoNome} className="w-full h-full object-cover" />
-                            ) : (
-                              <span>🥋</span>
-                            )}
-                          </div>
+                          {alunoRel && onAbrirFichaAluno ? (
+                            <button
+                              type="button"
+                              onClick={() => onAbrirFichaAluno(alunoRel)}
+                              title="Abrir Ficha 360 do aluno"
+                              className="w-11 h-11 rounded-2xl bg-zinc-900 border border-amber-500/40 hover:border-amber-400 flex items-center justify-center text-sm font-black text-amber-400 uppercase flex-shrink-0 overflow-hidden shadow-inner cursor-pointer"
+                            >
+                              {alunoRel?.foto ? (
+                                <img src={alunoRel.foto} alt={p.alunoNome} className="w-full h-full object-cover" />
+                              ) : (
+                                <span>🥋</span>
+                              )}
+                            </button>
+                          ) : (
+                            <div className="w-11 h-11 rounded-2xl bg-zinc-900 border border-amber-500/40 flex items-center justify-center text-sm font-black text-amber-400 uppercase flex-shrink-0 overflow-hidden shadow-inner">
+                              {alunoRel?.foto ? (
+                                <img src={alunoRel.foto} alt={p.alunoNome} className="w-full h-full object-cover" />
+                              ) : (
+                                <span>🥋</span>
+                              )}
+                            </div>
+                          )}
 
                           {/* Textos Informativos */}
                           <div className="text-left space-y-1">
                             <div className="flex flex-wrap items-center gap-2">
-                              <h4 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wide">{p.alunoNome}</h4>
+                              {alunoRel && onAbrirFichaAluno ? (
+                                <button
+                                  type="button"
+                                  onClick={() => onAbrirFichaAluno(alunoRel)}
+                                  title="Abrir Ficha 360 do aluno"
+                                  className="text-xs sm:text-sm font-bold text-white hover:text-amber-400 hover:underline uppercase tracking-wide text-left cursor-pointer"
+                                >
+                                  {p.alunoNome || alunoRel.nome}
+                                </button>
+                              ) : (
+                                <h4 className="text-xs sm:text-sm font-bold text-white uppercase tracking-wide">{p.alunoNome}</h4>
+                              )}
                               {alunoRel?.matricula && (
                                 <span className="px-1.5 py-0.2 rounded bg-zinc-900 border border-zinc-800 text-[8.5px] font-mono font-bold text-amber-400">
                                   {alunoRel.matricula}
@@ -500,17 +855,17 @@ export function Presencas({
                           </div>
                         </div>
 
-                        {/* Botões de Ação: CORRIGIR, APROVAR e RECUSAR */}
-                        <div className="flex items-center justify-end gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-zinc-900 flex-shrink-0">
+                        {/* Botões de Ação grandes no celular: CORRIGIR, APROVAR e RECUSAR */}
+                        <div className="grid grid-cols-2 sm:flex items-center justify-end gap-2 pt-2 md:pt-0 border-t md:border-t-0 border-zinc-900 flex-shrink-0">
                           {/* Botão de Histórico rápido se houver */}
                           {temHistorico && (
                             <button
                               type="button"
                               onClick={() => setViewHistoryPresenca(p)}
-                              className="py-1.5 px-2 bg-zinc-900 hover:bg-zinc-850 text-zinc-400 hover:text-white rounded-xl text-[10px] font-bold uppercase transition-all"
+                              className="min-h-[42px] py-2 px-3 bg-zinc-900 hover:bg-zinc-850 text-zinc-400 hover:text-white rounded-xl text-[11px] font-bold uppercase transition-all flex items-center justify-center gap-1"
                               title="Ver histórico de alterações"
                             >
-                              <History className="w-3.5 h-3.5" />
+                              <History className="w-4 h-4" />
                             </button>
                           )}
 
@@ -519,42 +874,42 @@ export function Presencas({
                             type="button"
                             onClick={() => handleOpenEdit(p)}
                             disabled={processingId === p.id}
-                            className="py-1.5 px-2.5 bg-zinc-900 hover:bg-zinc-800 text-amber-400 hover:text-amber-300 ring-1 ring-zinc-800 hover:ring-amber-500/50 rounded-xl text-[10px] font-bold uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                            className="min-h-[42px] py-2 px-3 bg-zinc-900 hover:bg-zinc-800 text-amber-400 hover:text-amber-300 ring-1 ring-zinc-800 hover:ring-amber-500/50 rounded-xl text-[11px] font-bold uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50"
                             title="Corrigir a data ou horário deste check-in"
                           >
-                            <Edit3 className="w-3.5 h-3.5" />
+                            <Edit3 className="w-4 h-4" />
                             <span>Corrigir</span>
                           </button>
 
-                          {/* Se for Pendente, exibe Aprovar / Recusar */}
-                          {p.status === "PENDING" ? (
+                          {/* Se for Pendente, exibe Aprovar / Recusar grandes */}
+                          {isPresencaPendente(p.status) ? (
                             <>
                               <button
                                 type="button"
                                 onClick={() => handleDirectDecision(p.id, "APPROVED")}
                                 disabled={processingId === p.id}
-                                className="py-1.5 px-3 bg-emerald-950 text-emerald-300 ring-1 ring-emerald-700 hover:bg-emerald-900 hover:text-emerald-100 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer shadow-md active:scale-95 disabled:opacity-50"
+                                className="min-h-[44px] py-2 px-3.5 bg-emerald-900 text-emerald-100 ring-1 ring-emerald-600 hover:bg-emerald-800 rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer shadow-md active:scale-95 disabled:opacity-50"
                               >
-                                <Check className="w-3.5 h-3.5" />
+                                <Check className="w-4 h-4" />
                                 <span>{processingId === p.id ? "Gravando..." : "Aprovar"}</span>
                               </button>
                               <button
                                 type="button"
                                 onClick={() => handleDirectDecision(p.id, "REJECTED")}
                                 disabled={processingId === p.id}
-                                className="py-1.5 px-2.5 bg-red-950 text-red-400 ring-1 ring-red-800 hover:bg-red-900 hover:text-red-200 rounded-xl text-[10px] font-black uppercase tracking-wider flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-50"
+                                className="min-h-[44px] py-2 px-3 bg-red-950 text-red-300 ring-1 ring-red-800 hover:bg-red-900 hover:text-white rounded-xl text-[11px] font-black uppercase tracking-wider flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-50"
                               >
-                                <X className="w-3.5 h-3.5" />
+                                <X className="w-4 h-4" />
                                 <span>Recusar</span>
                               </button>
                             </>
                           ) : (
-                            <span className={`px-2.5 py-1 rounded-lg text-[9px] font-black uppercase font-mono border ${
+                            <span className={`min-h-[38px] px-3 py-1.5 rounded-xl text-[10px] font-black uppercase font-mono border flex items-center justify-center ${
                               p.status === "APPROVED" || p.status === "Presente" 
                                 ? "bg-emerald-950/60 text-emerald-400 border-emerald-900" 
                                 : "bg-red-950/60 text-red-400 border-red-900"
                             }`}>
-                              {p.status === "APPROVED" || p.status === "Presente" ? "✓ Aprovada" : "✕ Rejeitada"}
+                              {p.status === "APPROVED" || p.status === "Presente" ? "✓ Presente" : "✕ Falta / Rej."}
                             </span>
                           )}
                         </div>
@@ -562,7 +917,11 @@ export function Presencas({
                     );
                   })
               )}
-          </div>
+                  </div>
+                </div>
+              );
+            })()
+          )}
 
           {/* Modal de Correção de Data, Horário e Turma de Presença */}
           {editingPresenca && (
@@ -883,18 +1242,28 @@ export function Presencas({
             </div>
           )}
 
-          {/* Class Call sheets inline embedding */}
-          <div className="pt-4 border-t border-zinc-900 text-left">
-            <h3 className="text-xs font-black uppercase tracking-wider text-amber-500 mb-2">Chamada Rápida da Academia</h3>
-            <InstructorPanel
-              alunos={alunos}
-              turmas={turmas}
-              presencas={presencas}
-              graduacoes={graduacoes}
-              onAddPresenca={handleAddPresenca}
-              onUpdateGraduacao={handleUpdateGraduacao}
-              onDecideCheckin={handleDecideCheckin}
-            />
+          {/* Banca Examinadora / Painel Clássico opcional (recolhido por padrão para manter foco na Chamada Rápida) */}
+          <div className="pt-4 border-t border-zinc-900 text-left space-y-3">
+            <button
+              type="button"
+              onClick={() => setShowBancaLegacy((v) => !v)}
+              className="text-[11px] font-mono font-bold text-zinc-400 hover:text-amber-400 underline cursor-pointer"
+            >
+              {showBancaLegacy
+                ? "Ocultar Banca de Graduações & Painel Clássico"
+                : "Mostrar Banca de Graduações & Painel Clássico"}
+            </button>
+            {showBancaLegacy && (
+              <InstructorPanel
+                alunos={alunos}
+                turmas={turmas}
+                presencas={presencas}
+                graduacoes={graduacoes}
+                onAddPresenca={handleAddPresenca}
+                onUpdateGraduacao={handleUpdateGraduacao}
+                onDecideCheckin={handleDecideCheckin}
+              />
+            )}
           </div>
         </div>
       ) : (
@@ -955,6 +1324,7 @@ export function Presencas({
             presencas={presencas}
             pagamentos={pagamentos}
             onSolicitarPresenca={handleSolicitarPresenca}
+            chavePix={chavePix}
           />
         </div>
       )}

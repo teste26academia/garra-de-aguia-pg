@@ -1,27 +1,45 @@
 import React, { useState, useEffect } from "react";
 import { Aluno, Turma, Instrutor, Pagamento, GlobalConfigs, Produto, Venda, Familia, Presenca } from "../types";
-import { Users, DollarSign, Award, Plus, Trash2, Search, UserPlus, BookOpen, Clock, UsersRound, Settings, CheckCircle2, AlertCircle, Sparkles, Megaphone, Smartphone, Activity, Pencil, BarChart3, Package, Download, Calendar, X } from "lucide-react";
+import { Users, DollarSign, Award, Plus, Trash2, Search, UserPlus, BookOpen, Clock, UsersRound, Settings, CheckCircle2, AlertCircle, Sparkles, Megaphone, Smartphone, Activity, Pencil, BarChart3, Package, Download, Calendar, X, Bell, Copy, ExternalLink, MessageSquare, QrCode } from "lucide-react";
 import DiagnosticPanel from "./DiagnosticPanel";
 import {
   buscarMensalidadeDuplicada,
+  buscarPixReferenciaDuplicada,
   calcularVencimentoPorCompetencia,
   classificarSituacaoMensalidade,
   formatarDataBR,
+  gerarLinkWhatsApp,
+  gerarTextoCobrancaWhatsApp,
+  gerarTextoLembreteVencimento,
   getCompetenciaAtualSaoPaulo,
   getDataHojeSaoPaulo,
   isMensalidadeIsenta,
   isMensalidadePaga,
   isMensalidadeVencida,
+  jaPossuiLembrete3Dias,
   normalizarCompetencia,
   normalizarDataIso,
+  obterChavePixAcademia,
   obterCompetencia,
   obterDataPagamento,
   obterDataVencimento,
+  obterDiasParaVencimento,
   obterValorPago,
   obterValorPrevisto,
   prepararBaixaPagamento,
   prepararMensalidadeParaSalvar,
 } from "../utils/financeiroMensalidades";
+
+export interface ConciliarPixPayload {
+  pagamento?: Pagamento;
+  alunoId: string;
+  competencia: string;
+  dataPagamento: string;
+  valorPago: number;
+  pixReferencia: string;
+  pixComprovante?: string;
+  observacoes?: string;
+}
 
 interface AdminPanelProps {
   alunos: Aluno[];
@@ -41,6 +59,9 @@ interface AdminPanelProps {
   onSaveMensalidade?: (m: Pagamento) => Promise<void>;
   onDeleteMensalidade?: (id: string) => Promise<void>;
   onGenerateMensalidadesLote?: (competencia: string, vencimento: string, valorPadrao: number) => Promise<void>;
+  onGerarLembretes3Dias?: (items: Array<{ pagamento: Pagamento; aluno?: Aluno }>) => Promise<number>;
+  onRegistrarCobrancaWhatsApp?: (pagamento: Pagamento, textoMensagem: string, aluno?: Aluno) => Promise<void>;
+  onConciliarPix?: (payload: ConciliarPixPayload) => Promise<void>;
   activeRole?: string;
   onAddAluno: (aluno: Omit<Aluno, "id" | "statusFinanceiro"> & { id?: string }) => void;
   onDeleteAluno: (id: string) => void;
@@ -52,6 +73,9 @@ interface AdminPanelProps {
   initialEditAluno?: Aluno;
   onCancelEdit?: () => void;
   initialTab?: "alunos" | "configuracoes" | "diagnostico" | "instrutores" | "financeiro" | "produtos" | "familias" | "backup";
+  initialFiltroFinanceiro?: "TODAS" | "PENDENTES" | "VENCIDAS" | "PAGAS";
+  initialSearchFinanceiro?: string;
+  onAbrirFichaAluno?: (aluno: Aluno) => void;
 }
 
 export default function AdminPanel({
@@ -72,6 +96,9 @@ export default function AdminPanel({
   onSaveMensalidade,
   onDeleteMensalidade,
   onGenerateMensalidadesLote,
+  onGerarLembretes3Dias,
+  onRegistrarCobrancaWhatsApp,
+  onConciliarPix,
   activeRole = "ALUNO",
   onAddAluno,
   onDeleteAluno,
@@ -82,7 +109,10 @@ export default function AdminPanel({
   onUpdateConfig,
   initialEditAluno,
   onCancelEdit,
-  initialTab
+  initialTab,
+  initialFiltroFinanceiro,
+  initialSearchFinanceiro,
+  onAbrirFichaAluno
 }: AdminPanelProps) {
   const [activeTab, setActiveTab] = useState<"alunos" | "configuracoes" | "diagnostico" | "instrutores" | "financeiro" | "produtos" | "familias" | "backup">(initialTab || "diagnostico");
   const [searchTerm, setSearchTerm] = useState("");
@@ -109,15 +139,40 @@ export default function AdminPanel({
   const [baixaDataPagamento, setBaixaDataPagamento] = useState("");
   const [baixaValorPago, setBaixaValorPago] = useState(0);
   const [baixaFormaPagamento, setBaixaFormaPagamento] = useState("PIX");
+  const [baixaPixReferencia, setBaixaPixReferencia] = useState("");
   const [baixaObservacoes, setBaixaObservacoes] = useState("");
   const [baixaSaving, setBaixaSaving] = useState(false);
+
+  // Lembretes 3 dias antes + Cobrança WhatsApp (sem envio automático) + Conciliação de Pix
+  const [savingReminders, setSavingReminders] = useState(false);
+  const [lembreteFeedback, setLembreteFeedback] = useState<string | null>(null);
+  const [cobrancaModal, setCobrancaModal] = useState<{
+    titulo: string;
+    alunoNome: string;
+    telefone?: string;
+    texto: string;
+    registrado: boolean;
+  } | null>(null);
+  const [copiedCobranca, setCopiedCobranca] = useState(false);
+
+  const [pixModalOpen, setPixModalOpen] = useState(false);
+  const [pixTarget, setPixTarget] = useState<Pagamento | null>(null);
+  const [pixAlunoId, setPixAlunoId] = useState("");
+  const [pixCompetencia, setPixCompetencia] = useState("");
+  const [pixDataPagamento, setPixDataPagamento] = useState("");
+  const [pixValorPago, setPixValorPago] = useState(160);
+  const [pixReferencia, setPixReferencia] = useState("");
+  const [pixComprovante, setPixComprovante] = useState("");
+  const [pixObservacoes, setPixObservacoes] = useState("");
+  const [pixErrorMsg, setPixErrorMsg] = useState<string | null>(null);
+  const [pixSaving, setPixSaving] = useState(false);
 
   const [bulkCompetencia, setBulkCompetencia] = useState("");
   const [bulkVencimento, setBulkVencimento] = useState("");
   const [bulkValor, setBulkValor] = useState(160);
   const [isGeneratingBulk, setIsGeneratingBulk] = useState(false);
-  const [searchTermFinanceiro, setSearchTermFinanceiro] = useState("");
-  const [filtroSituacaoFinanceiro, setFiltroSituacaoFinanceiro] = useState<"TODAS" | "PENDENTES" | "VENCIDAS" | "PAGAS">("TODAS");
+  const [searchTermFinanceiro, setSearchTermFinanceiro] = useState(initialSearchFinanceiro || "");
+  const [filtroSituacaoFinanceiro, setFiltroSituacaoFinanceiro] = useState<"TODAS" | "PENDENTES" | "VENCIDAS" | "PAGAS">(initialFiltroFinanceiro || "TODAS");
 
   // MÓDULO 2 & 3: PRODUTOS & VENDAS STATES
   const [showProdForm, setShowProdForm] = useState(false);
@@ -155,6 +210,18 @@ export default function AdminPanel({
       setActiveTab(initialTab);
     }
   }, [initialTab]);
+
+  useEffect(() => {
+    if (initialFiltroFinanceiro) {
+      setFiltroSituacaoFinanceiro(initialFiltroFinanceiro);
+    }
+  }, [initialFiltroFinanceiro]);
+
+  useEffect(() => {
+    if (initialSearchFinanceiro !== undefined) {
+      setSearchTermFinanceiro(initialSearchFinanceiro);
+    }
+  }, [initialSearchFinanceiro]);
 
   // Instructor Form states
   const [instNome, setInstNome] = useState("");
@@ -199,6 +266,7 @@ export default function AdminPanel({
   const [configSuporte, setConfigSuporte] = useState(config.contatoSuporte);
   const [configEndereco, setConfigEndereco] = useState(config.enderecoAcademia);
   const [configDiaVencimento, setConfigDiaVencimento] = useState(config.diaVencimentoPadrao || 5);
+  const [configChavePix, setConfigChavePix] = useState(config.chavePix || "");
   const [configSaveSuccess, setConfigSaveSuccess] = useState(false);
 
   // Helper calculated net mensualidade
@@ -370,7 +438,8 @@ export default function AdminPanel({
       avisoMural: configAviso,
       contatoSuporte: configSuporte,
       enderecoAcademia: configEndereco,
-      diaVencimentoPadrao: Math.min(28, Math.max(1, Number(configDiaVencimento) || 5))
+      diaVencimentoPadrao: Math.min(28, Math.max(1, Number(configDiaVencimento) || 5)),
+      ...(configChavePix.trim() ? { chavePix: configChavePix.trim() } : {})
     });
     setConfigSaveSuccess(true);
     setTimeout(() => setConfigSaveSuccess(false), 3000);
@@ -1044,7 +1113,18 @@ export default function AdminPanel({
                           <tr key={a.id} className="hover:bg-zinc-950/40 text-zinc-300">
                             <td className="py-3 px-4 font-bold text-white">
                               <div className="flex flex-col space-y-0.5">
-                                <span>{a.nome}</span>
+                                {onAbrirFichaAluno ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAbrirFichaAluno(a)}
+                                    title="Abrir Ficha 360 do aluno"
+                                    className="text-left font-bold text-white hover:text-amber-400 hover:underline cursor-pointer w-fit"
+                                  >
+                                    {a.nome}
+                                  </button>
+                                ) : (
+                                  <span>{a.nome}</span>
+                                )}
                                 <div className="text-[9px] text-zinc-500 font-mono font-medium flex flex-wrap gap-x-2">
                                   <span>CPF: {a.cpf || "---"}</span>
                                   {a.celular && (
@@ -1441,7 +1521,28 @@ export default function AdminPanel({
                 Pagamento antecipado por competência • Vencimento original preservado em qualquer baixa
               </p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              {activeRole === "ADMIN" && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPixTarget(null);
+                    setPixAlunoId("");
+                    setPixCompetencia(getCompetenciaAtualSaoPaulo());
+                    setPixDataPagamento(getDataHojeSaoPaulo());
+                    setPixValorPago(160);
+                    setPixReferencia("");
+                    setPixComprovante("");
+                    setPixObservacoes("");
+                    setPixErrorMsg(null);
+                    setPixModalOpen(true);
+                  }}
+                  className="px-4 py-2 bg-emerald-800 hover:bg-emerald-700 text-white font-black text-xs tracking-wider uppercase rounded-xl transition-all flex items-center gap-1.5 cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4" />
+                  Conciliar Pix
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
@@ -1468,6 +1569,425 @@ export default function AdminPanel({
             </div>
           </div>
 
+          {/* Modal de Conciliação de Pix (PagamentoPix/Financeiro com prevenção de duplicidade) */}
+          {pixModalOpen && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div className="fixed inset-0 bg-black/80 backdrop-blur-sm" onClick={() => !pixSaving && setPixModalOpen(false)} />
+              <div className="relative z-10 w-full max-w-lg bg-zinc-950 border border-emerald-800/70 rounded-2xl p-5 space-y-4 text-left shadow-2xl animate-fadeIn max-h-[92vh] overflow-y-auto">
+                <div className="flex items-start justify-between border-b border-zinc-800 pb-3">
+                  <div>
+                    <h4 className="text-xs font-black uppercase text-emerald-400 tracking-wider font-mono flex items-center gap-1.5">
+                      <QrCode className="w-4 h-4" />
+                      Conciliação de Pix
+                    </h4>
+                    <p className="text-[11px] text-zinc-400 mt-0.5">
+                      Marcar mensalidade como paga via Pix com referência/comprovante e trava anti-duplicidade.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={pixSaving}
+                    onClick={() => setPixModalOpen(false)}
+                    className="text-zinc-500 hover:text-white p-1"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {pixErrorMsg && (
+                  <div className="p-3 rounded-xl bg-red-950/70 border border-red-800 text-xs text-red-200 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-red-400 mt-0.5" />
+                    <span>{pixErrorMsg}</span>
+                  </div>
+                )}
+
+                {/* Seleção da mensalidade ou Aluno + Competência MM/AAAA */}
+                {!pixTarget ? (
+                  <div className="space-y-3 bg-black/50 border border-zinc-900 rounded-xl p-3">
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                        Selecionar cobrança em aberto (opcional)
+                      </label>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const found = pagamentos.find((x) => x.id === e.target.value);
+                          if (!found) return;
+                          setPixTarget(found);
+                          setPixAlunoId(found.alunoId);
+                          setPixCompetencia(obterCompetencia(found));
+                          setPixValorPago(obterValorPrevisto(found));
+                          setPixErrorMsg(null);
+                        }}
+                        className="w-full bg-zinc-900 border border-zinc-800 p-2 rounded-lg text-white font-mono text-[11px]"
+                      >
+                        <option value="">-- Escolha uma mensalidade pendente/vencida ou preencha abaixo --</option>
+                        {pagamentos
+                          .filter((x) => !isMensalidadePaga(x) && !isMensalidadeIsenta(x))
+                          .sort((a, b) => obterDataVencimento(a).localeCompare(obterDataVencimento(b)))
+                          .map((x) => (
+                            <option key={x.id} value={x.id}>
+                              {x.alunoNome || x.alunoId} · Comp {obterCompetencia(x) || "-"} · Venc{" "}
+                              {formatarDataBR(obterDataVencimento(x))} · R$ {obterValorPrevisto(x).toFixed(2)}
+                            </option>
+                          ))}
+                      </select>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                          Aluno *
+                        </label>
+                        <select
+                          value={pixAlunoId}
+                          onChange={(e) => {
+                            const idSel = e.target.value;
+                            setPixAlunoId(idSel);
+                            setPixErrorMsg(null);
+                            const alSel = alunos.find((a) => a.id === idSel);
+                            if (alSel) {
+                              const net = calculateNetPrice(
+                                alSel.mensalidade || 160,
+                                alSel.descontoFamiliaTipo || "nenhum",
+                                alSel.descontoFamiliaValor || 0
+                              );
+                              setPixValorPago(net);
+                            }
+                          }}
+                          className="w-full bg-zinc-900 border border-zinc-800 p-2 rounded-lg text-white font-mono text-[11px]"
+                        >
+                          <option value="">Selecione o aluno...</option>
+                          {alunos.map((al) => (
+                            <option key={al.id} value={al.id}>
+                              {al.nome}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                          Competência * (MM/AAAA)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="Ex: 12/2026"
+                          value={pixCompetencia}
+                          onChange={(e) => {
+                            setPixCompetencia(e.target.value);
+                            setPixErrorMsg(null);
+                          }}
+                          className="w-full bg-zinc-900 border border-zinc-800 p-2 rounded-lg text-white font-mono text-[11px]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2 bg-black/60 border border-zinc-850 rounded-xl p-3 text-xs font-mono">
+                    <div className="col-span-3 flex items-center justify-between border-b border-zinc-900 pb-1.5 mb-1">
+                      <strong className="text-white">{pixTarget.alunoNome || pixTarget.alunoId}</strong>
+                      <button
+                        type="button"
+                        onClick={() => setPixTarget(null)}
+                        className="text-[10px] text-amber-400 hover:underline cursor-pointer"
+                      >
+                        Trocar cobrança
+                      </button>
+                    </div>
+                    <div>
+                      <span className="text-[9px] text-zinc-500 uppercase block">Competência</span>
+                      <strong className="text-white">{obterCompetencia(pixTarget) || "-"}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[9px] text-zinc-500 uppercase block">Vencimento Fixo</span>
+                      <strong className="text-amber-400">{formatarDataBR(obterDataVencimento(pixTarget))}</strong>
+                    </div>
+                    <div>
+                      <span className="text-[9px] text-zinc-500 uppercase block">Previsto</span>
+                      <strong className="text-zinc-200">R$ {obterValorPrevisto(pixTarget).toFixed(2)}</strong>
+                    </div>
+                  </div>
+                )}
+
+                {/* Alerta ao detectar competência já existente (paga ou em aberto) */}
+                {(() => {
+                  const compNorm = normalizarCompetencia(pixTarget ? obterCompetencia(pixTarget) : pixCompetencia);
+                  const alIdCheck = pixTarget ? pixTarget.alunoId : pixAlunoId;
+                  if (!alIdCheck || !/^\d{2}\/\d{4}$/.test(compNorm)) return null;
+                  const dup = buscarMensalidadeDuplicada(pagamentos, alIdCheck, compNorm, pixTarget?.id);
+                  if (!dup) return null;
+                  if (isMensalidadePaga(dup)) {
+                    return (
+                      <div className="p-2.5 rounded-xl bg-red-950/70 border border-red-800 text-[11px] font-mono text-red-200">
+                        ⚠️ Duplicidade bloqueada: já existe mensalidade <strong>PAGA</strong> para a competência{" "}
+                        <strong>{compNorm}</strong> (pago em {formatarDataBR(obterDataPagamento(dup))}).
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="p-2.5 rounded-xl bg-amber-950/50 border border-amber-800/70 text-[11px] font-mono text-amber-200">
+                      Mensalidade em aberto localizada para {compNorm} (Venc. {formatarDataBR(obterDataVencimento(dup))}) — a conciliação atualizará este mesmo registro sem duplicar.
+                    </div>
+                  );
+                })()}
+
+                <div className="space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                        Data Real do Pix *
+                      </label>
+                      <input
+                        type="date"
+                        value={pixDataPagamento}
+                        onChange={(e) => setPixDataPagamento(e.target.value)}
+                        className="w-full bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg text-white font-mono text-xs"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                        Valor Recebido (R$) *
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        value={pixValorPago}
+                        onChange={(e) => setPixValorPago(Number(e.target.value))}
+                        className="w-full bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg text-emerald-400 font-bold font-mono text-xs"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                      Referência / ID da Transação Pix (E2E ou Código) *
+                    </label>
+                    <input
+                      type="text"
+                      value={pixReferencia}
+                      onChange={(e) => {
+                        setPixReferencia(e.target.value);
+                        setPixErrorMsg(null);
+                      }}
+                      placeholder="Ex: E1234567820261207... ou PIX-9941"
+                      className="w-full bg-zinc-900 border border-zinc-800 p-2.5 rounded-lg text-white font-mono text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                      Comprovante / Origem do Pagador (opcional)
+                    </label>
+                    <input
+                      type="text"
+                      value={pixComprovante}
+                      onChange={(e) => setPixComprovante(e.target.value)}
+                      placeholder="Ex: Comprovante Nubank enviado no WhatsApp"
+                      className="w-full bg-zinc-900 border border-zinc-800 p-2 rounded-lg text-white font-sans text-xs"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                      Observações
+                    </label>
+                    <input
+                      type="text"
+                      value={pixObservacoes}
+                      onChange={(e) => setPixObservacoes(e.target.value)}
+                      placeholder="Ex: Conciliado pelo extrato Pix da academia"
+                      className="w-full bg-zinc-900 border border-zinc-800 p-2 rounded-lg text-white font-sans text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-2 border-t border-zinc-800">
+                  <button
+                    type="button"
+                    disabled={pixSaving}
+                    onClick={() => setPixModalOpen(false)}
+                    className="px-4 py-2 border border-zinc-800 text-zinc-400 rounded-lg text-xs cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={pixSaving}
+                    onClick={async () => {
+                      setPixErrorMsg(null);
+                      const targetAlunoId = pixTarget ? pixTarget.alunoId : pixAlunoId;
+                      const compNorm = normalizarCompetencia(
+                        pixTarget ? obterCompetencia(pixTarget) : pixCompetencia
+                      );
+                      const dataIso = normalizarDataIso(pixDataPagamento);
+                      const refLimpa = pixReferencia.trim();
+
+                      if (!targetAlunoId || !compNorm || !/^\d{2}\/\d{4}$/.test(compNorm)) {
+                        setPixErrorMsg("Selecione o aluno e informe uma competência válida (MM/AAAA).");
+                        return;
+                      }
+                      if (!dataIso) {
+                        setPixErrorMsg("Informe a data real do recebimento Pix.");
+                        return;
+                      }
+                      if (pixValorPago <= 0) {
+                        setPixErrorMsg("Informe o valor efetivamente recebido via Pix.");
+                        return;
+                      }
+                      if (!refLimpa) {
+                        setPixErrorMsg("Informe a referência ou código do comprovante Pix para conciliação.");
+                        return;
+                      }
+
+                      const dupCompetencia = buscarMensalidadeDuplicada(
+                        pagamentos,
+                        targetAlunoId,
+                        compNorm,
+                        pixTarget?.id
+                      );
+                      if (dupCompetencia && isMensalidadePaga(dupCompetencia)) {
+                        setPixErrorMsg(
+                          `Conciliação bloqueada: a competência ${compNorm} deste aluno já está marcada como paga.`
+                        );
+                        return;
+                      }
+
+                      const pagamentoAlvo = pixTarget || dupCompetencia;
+                      const dupPix = buscarPixReferenciaDuplicada(pagamentos, refLimpa, pagamentoAlvo?.id);
+                      if (dupPix) {
+                        setPixErrorMsg(
+                          `Referência Pix "${refLimpa}" já foi utilizada na mensalidade de ${
+                            dupPix.alunoNome || dupPix.alunoId
+                          } (${obterCompetencia(dupPix) || "-"}).`
+                        );
+                        return;
+                      }
+
+                      setPixSaving(true);
+                      try {
+                        if (onConciliarPix) {
+                          await onConciliarPix({
+                            pagamento: pagamentoAlvo,
+                            alunoId: targetAlunoId,
+                            competencia: compNorm,
+                            dataPagamento: dataIso,
+                            valorPago: Number(pixValorPago),
+                            pixReferencia: refLimpa,
+                            pixComprovante: pixComprovante.trim() || undefined,
+                            observacoes: pixObservacoes.trim() || undefined,
+                          });
+                        } else if (onSaveMensalidade && pagamentoAlvo) {
+                          const upd = prepararBaixaPagamento(pagamentoAlvo, {
+                            dataPagamento: dataIso,
+                            valorPago: Number(pixValorPago),
+                            formaPagamento: "PIX",
+                            pixReferencia: refLimpa,
+                            pixComprovante: pixComprovante.trim() || undefined,
+                            pixConciliadoEm: new Date().toISOString(),
+                            observacoes: pixObservacoes.trim() || pagamentoAlvo.observacoes,
+                          });
+                          await onSaveMensalidade(upd);
+                        }
+                        setPixModalOpen(false);
+                      } catch (err: any) {
+                        setPixErrorMsg(err?.message || "Falha ao conciliar pagamento via Pix.");
+                      } finally {
+                        setPixSaving(false);
+                      }
+                    }}
+                    className="px-5 py-2 bg-emerald-700 hover:bg-emerald-600 text-white font-bold rounded-lg text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {pixSaving ? "Conciliando..." : "Confirmar Conciliação Pix"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Modal de Cobrança / Lembrete para WhatsApp (gera texto pronto e registra sem enviar automaticamente) */}
+          {cobrancaModal && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+              <div className="fixed inset-0 bg-black/80 backdrop-blur-sm" onClick={() => setCobrancaModal(null)} />
+              <div className="relative z-10 w-full max-w-lg bg-zinc-950 border border-emerald-800/70 rounded-2xl p-5 space-y-4 text-left shadow-2xl animate-fadeIn">
+                <div className="flex items-start justify-between border-b border-zinc-800 pb-3">
+                  <div>
+                    <h4 className="text-xs font-black uppercase text-emerald-400 tracking-wider font-mono flex items-center gap-1.5">
+                      <MessageSquare className="w-4 h-4" />
+                      {cobrancaModal.titulo}
+                    </h4>
+                    <p className="text-sm font-bold text-white mt-0.5">{cobrancaModal.alunoNome}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCobrancaModal(null)}
+                    className="text-zinc-500 hover:text-white p-1"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {cobrancaModal.registrado && (
+                  <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-800 text-[11px] font-mono text-emerald-300 flex items-center gap-2">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    <span>
+                      Envio registrado na mensalidade e na ficha do aluno! Nada foi disparado automaticamente.
+                    </span>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400">
+                    Texto pronto para WhatsApp (valor, competência e Pix):
+                  </label>
+                  <textarea
+                    rows={8}
+                    value={cobrancaModal.texto}
+                    onChange={(e) => setCobrancaModal({ ...cobrancaModal, texto: e.target.value })}
+                    className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3 text-xs font-mono text-zinc-100 leading-relaxed"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(cobrancaModal.texto);
+                      setCopiedCobranca(true);
+                      setTimeout(() => setCopiedCobranca(false), 2500);
+                    }}
+                    className="px-4 py-2 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    {copiedCobranca ? "Texto Copiado!" : "Copiar Texto"}
+                  </button>
+
+                  {(() => {
+                    const waHref = gerarLinkWhatsApp(cobrancaModal.telefone, cobrancaModal.texto);
+                    if (!waHref) {
+                      return (
+                        <span className="text-[10.5px] font-mono text-amber-400">
+                          Aluno sem WhatsApp cadastrado — copie o texto acima.
+                        </span>
+                      );
+                    }
+                    return (
+                      <a
+                        href={waHref}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-black uppercase tracking-wider flex items-center gap-1.5"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Abrir no WhatsApp
+                      </a>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Modal de Baixa Rápida de Pagamento */}
           {baixaTarget && (
             <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
@@ -1476,7 +1996,7 @@ export default function AdminPanel({
                 <div className="flex items-start justify-between border-b border-zinc-800 pb-3">
                   <div>
                     <h4 className="text-xs font-black uppercase text-amber-500 tracking-wider font-mono">
-                      Registrar Pagamento (Baixa)
+                      Registrar Pagamento (Baixa Detalhada)
                     </h4>
                     <p className="text-sm font-bold text-white mt-0.5">{baixaTarget.alunoNome || baixaTarget.alunoId}</p>
                   </div>
@@ -1551,6 +2071,21 @@ export default function AdminPanel({
                     </div>
                   </div>
 
+                  {baixaFormaPagamento === "PIX" && (
+                    <div>
+                      <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
+                        Referência / Comprovante Pix (opcional)
+                      </label>
+                      <input
+                        type="text"
+                        value={baixaPixReferencia}
+                        onChange={(e) => setBaixaPixReferencia(e.target.value)}
+                        placeholder="Ex: E2E... ou código do comprovante"
+                        className="w-full bg-zinc-900 border border-zinc-800 p-2 rounded-lg text-white font-mono text-xs"
+                      />
+                    </div>
+                  )}
+
                   <div>
                     <label className="block text-[10px] uppercase font-mono font-bold text-zinc-400 mb-1">
                       Observações do Recebimento
@@ -1606,6 +2141,18 @@ export default function AdminPanel({
                         alert("Informe o valor efetivamente recebido.");
                         return;
                       }
+                      const refPix = baixaFormaPagamento === "PIX" ? baixaPixReferencia.trim() : "";
+                      if (refPix) {
+                        const dupPix = buscarPixReferenciaDuplicada(pagamentos, refPix, baixaTarget.id);
+                        if (dupPix) {
+                          alert(
+                            `A referência Pix "${refPix}" já foi utilizada na mensalidade de ${
+                              dupPix.alunoNome || dupPix.alunoId
+                            } (${obterCompetencia(dupPix) || "-"}).`
+                          );
+                          return;
+                        }
+                      }
                       setBaixaSaving(true);
                       try {
                         const upd = prepararBaixaPagamento(baixaTarget, {
@@ -1613,6 +2160,12 @@ export default function AdminPanel({
                           valorPago: Number(baixaValorPago),
                           formaPagamento: baixaFormaPagamento,
                           observacoes: baixaObservacoes,
+                          ...(refPix
+                            ? {
+                                pixReferencia: refPix,
+                                pixConciliadoEm: new Date().toISOString(),
+                              }
+                            : {}),
                         });
                         if (onSaveMensalidade) {
                           await onSaveMensalidade(upd);
@@ -1979,6 +2532,164 @@ export default function AdminPanel({
             </div>
           )}
 
+          {/* LEMBRETES AUTOMÁTICOS 3 DIAS ANTES DO VENCIMENTO (usa alunos.mensagensEnviadas sem criar coleção nova) */}
+          {(() => {
+            const hojeSp = getDataHojeSaoPaulo();
+            const candidatosLembrete = pagamentos
+              .map((p) => {
+                const dias = obterDiasParaVencimento(p, hojeSp);
+                const alunoRel = alunos.find((a) => a.id === p.alunoId);
+                return { pagamento: p, aluno: alunoRel, dias, jaEnviado: jaPossuiLembrete3Dias(p, alunoRel) };
+              })
+              .filter((item) => item.dias !== null && item.dias >= 0 && item.dias <= 3)
+              .sort((a, b) => (a.dias ?? 99) - (b.dias ?? 99));
+
+            const pendentesEnvio = candidatosLembrete.filter((c) => !c.jaEnviado);
+
+            return (
+              <div className="bg-zinc-900/70 border border-sky-900/50 rounded-2xl p-4 space-y-3 text-left">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <h4 className="text-xs font-black uppercase tracking-wider text-sky-400 font-mono flex items-center gap-1.5">
+                      <Bell className="w-4 h-4" />
+                      Lembrete 3 Dias Antes do Vencimento ({candidatosLembrete.length})
+                    </h4>
+                    <p className="text-[11px] text-zinc-400">
+                      Gera avisos no Portal do Aluno (e texto pronto opcional para WhatsApp) sem criar coleção nova no Firestore.
+                    </p>
+                  </div>
+
+                  {activeRole === "ADMIN" && onGerarLembretes3Dias && pendentesEnvio.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={savingReminders}
+                      onClick={async () => {
+                        setSavingReminders(true);
+                        setLembreteFeedback(null);
+                        try {
+                          const qtd = await onGerarLembretes3Dias(
+                            pendentesEnvio.map((x) => ({ pagamento: x.pagamento, aluno: x.aluno }))
+                          );
+                          setLembreteFeedback(`${qtd} lembrete(s) gerado(s) no Portal dos alunos com sucesso.`);
+                        } finally {
+                          setSavingReminders(false);
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-600 disabled:opacity-50 text-white text-[11px] font-black uppercase tracking-wider shrink-0 cursor-pointer"
+                    >
+                      {savingReminders
+                        ? "Gerando avisos..."
+                        : `Gerar Avisos p/ Todos (${pendentesEnvio.length})`}
+                    </button>
+                  )}
+                </div>
+
+                {lembreteFeedback && (
+                  <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-800 text-xs font-mono text-emerald-300">
+                    {lembreteFeedback}
+                  </div>
+                )}
+
+                {candidatosLembrete.length === 0 ? (
+                  <p className="text-[11px] font-mono text-zinc-500">
+                    Nenhuma mensalidade em aberto vencendo nos próximos 3 dias.
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-52 overflow-y-auto pr-1">
+                    {candidatosLembrete.map(({ pagamento: p, aluno: al, dias, jaEnviado }) => {
+                      const comp = obterCompetencia(p) || "-";
+                      const venc = formatarDataBR(obterDataVencimento(p));
+                      const val = obterValorPrevisto(p).toFixed(2);
+                      const prazoBadge =
+                        dias === 3
+                          ? "3 dias antes"
+                          : dias === 0
+                          ? "Vence hoje"
+                          : dias === 1
+                          ? "Vence amanhã"
+                          : `Faltam ${dias} dias`;
+
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-850 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <strong className="text-white truncate">{p.alunoNome || al?.nome || p.alunoId}</strong>
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-black uppercase border ${
+                                  dias === 3
+                                    ? "bg-sky-950 text-sky-300 border-sky-800"
+                                    : "bg-amber-950 text-amber-300 border-amber-800"
+                                }`}
+                              >
+                                {prazoBadge}
+                              </span>
+                              {jaEnviado && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-950/70 border border-emerald-800 text-emerald-400 text-[9px] font-mono font-bold">
+                                  Aviso gerado
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[10.5px] font-mono text-zinc-400">
+                              Comp: {comp} · Venc: {venc} · R$ {val}
+                            </p>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            {!jaEnviado && activeRole === "ADMIN" && onGerarLembretes3Dias && (
+                              <button
+                                type="button"
+                                disabled={savingReminders}
+                                onClick={async () => {
+                                  setSavingReminders(true);
+                                  try {
+                                    await onGerarLembretes3Dias([{ pagamento: p, aluno: al }]);
+                                    setLembreteFeedback(
+                                      `Lembrete gerado no Portal para ${p.alunoNome || al?.nome || "o aluno"}.`
+                                    );
+                                  } finally {
+                                    setSavingReminders(false);
+                                  }
+                                }}
+                                className="px-2.5 py-1.5 rounded-lg bg-sky-800 hover:bg-sky-700 text-white text-[10px] font-bold cursor-pointer"
+                              >
+                                Gerar Aviso Portal
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const texto = gerarTextoLembreteVencimento({
+                                  alunoNome: p.alunoNome || al?.nome || "Aluno",
+                                  pagamento: p,
+                                  config,
+                                  diasRestantes: dias,
+                                });
+                                setCopiedCobranca(false);
+                                setCobrancaModal({
+                                  titulo: "Lembrete de Vencimento (WhatsApp)",
+                                  alunoNome: p.alunoNome || al?.nome || "Aluno",
+                                  telefone: al?.whatsapp || al?.celular || al?.telefone,
+                                  texto,
+                                  registrado: false,
+                                });
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-emerald-300 text-[10px] font-bold cursor-pointer"
+                            >
+                              Texto WhatsApp
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Quick Metrics Dashboard of current pagamentos list */}
           {(() => {
             const hojeSp = getDataHojeSaoPaulo();
@@ -2048,6 +2759,17 @@ export default function AdminPanel({
               </div>
             </div>
 
+            {filtroSituacaoFinanceiro === "VENCIDAS" && (
+              <div className="p-3 rounded-xl bg-red-950/30 border border-red-900/50 text-xs text-red-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <span>
+                  Lista de vencidos: clique em <strong>Cobrar WhatsApp</strong> para gerar a mensagem pronta com valor, competência e Pix e registrar o envio sem disparar automaticamente.
+                </span>
+                <span className="text-[10px] font-mono text-zinc-400 shrink-0">
+                  Chave Pix: {obterChavePixAcademia(config).slice(0, 26)}...
+                </span>
+              </div>
+            )}
+
             <div className="overflow-x-auto bg-zinc-900 border border-zinc-805 rounded-xl">
               <table className="w-full text-left text-xs border-collapse font-sans">
                 <thead>
@@ -2100,11 +2822,23 @@ export default function AdminPanel({
                       const pgto = obterDataPagamento(p);
                       const valPrev = obterValorPrevisto(p);
                       const valPago = obterValorPago(p);
+                      const alunoRel = alunos.find(a => a.id === p.alunoId);
 
                       return (
                         <tr key={p.id} className="hover:bg-zinc-900/60 font-sans">
                           <td className="p-3 font-bold text-white">
-                            <div>{p.alunoNome || "Id: " + p.alunoId}</div>
+                            {alunoRel && onAbrirFichaAluno ? (
+                              <button
+                                type="button"
+                                onClick={() => onAbrirFichaAluno(alunoRel)}
+                                title="Abrir Ficha 360 do aluno"
+                                className="text-left font-bold text-white hover:text-amber-400 hover:underline cursor-pointer"
+                              >
+                                {p.alunoNome || alunoRel.nome}
+                              </button>
+                            ) : (
+                              <div>{p.alunoNome || "Id: " + p.alunoId}</div>
+                            )}
                             {info.inconsistencias.length > 0 && (
                               <span
                                 title={info.inconsistencias.join(" | ")}
@@ -2123,23 +2857,94 @@ export default function AdminPanel({
                             {info.isPago ? `R$ ${valPago.toFixed(2)}` : "-"}
                           </td>
                           <td className="p-3">
-                            <span className={`px-2 py-0.5 rounded text-[9px] font-black tracking-wide inline-block ${
-                              info.codigo === "PAGO_ANTECIPADO"
-                                ? "bg-teal-950 text-teal-300 border border-teal-800/60"
-                                : info.isPago
-                                ? "bg-emerald-950 text-emerald-450 border border-emerald-900/40"
-                                : info.isVencida
-                                ? "bg-red-955 text-red-400 border border-red-900/40"
-                                : info.isIsento
-                                ? "bg-zinc-900 text-zinc-400 border border-zinc-700"
-                                : "bg-amber-955 text-amber-400 border border-amber-900/40"
-                            }`}>
-                              {info.label}
-                            </span>
+                            <div className="space-y-1">
+                              <span className={`px-2 py-0.5 rounded text-[9px] font-black tracking-wide inline-block ${
+                                info.codigo === "PAGO_ANTECIPADO"
+                                  ? "bg-teal-950 text-teal-300 border border-teal-800/60"
+                                  : info.isPago
+                                  ? "bg-emerald-950 text-emerald-450 border border-emerald-900/40"
+                                  : info.isVencida
+                                  ? "bg-red-955 text-red-400 border border-red-900/40"
+                                  : info.isIsento
+                                  ? "bg-zinc-900 text-zinc-400 border border-zinc-700"
+                                  : "bg-amber-955 text-amber-400 border border-amber-900/40"
+                              }`}>
+                                {info.label}
+                              </span>
+                              {p.cobrancaEnviadaEm && !info.isPago && (
+                                <span className="block text-[9px] font-mono text-sky-400">
+                                  Cobrança enviada ({formatarDataBR(p.cobrancaEnviadaEm.slice(0, 10))})
+                                </span>
+                              )}
+                              {p.lembrete3DiasEnviadoEm && !info.isPago && (
+                                <span className="block text-[9px] font-mono text-amber-300">
+                                  Lembrete 3d ({formatarDataBR(p.lembrete3DiasEnviadoEm.slice(0, 10))})
+                                </span>
+                              )}
+                            </div>
                           </td>
-                          <td className="p-3 text-zinc-400">{p.formaPagamento || p.metodo || "-"}</td>
+                          <td className="p-3 text-zinc-400">
+                            <div>{p.formaPagamento || p.metodo || "-"}</div>
+                            {p.pixReferencia && (
+                              <span className="block text-[9.5px] font-mono text-emerald-400">
+                                Ref: {p.pixReferencia}
+                              </span>
+                            )}
+                          </td>
                           <td className="p-3 text-right">
                             <div className="flex justify-end gap-1.5 flex-wrap">
+                              {info.isVencida && (
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    const alunoNome = p.alunoNome || alunoRel?.nome || "Aluno";
+                                    const texto = gerarTextoCobrancaWhatsApp({
+                                      alunoNome,
+                                      pagamento: p,
+                                      config,
+                                    });
+                                    let registrado = false;
+                                    if (onRegistrarCobrancaWhatsApp) {
+                                      await onRegistrarCobrancaWhatsApp(p, texto, alunoRel);
+                                      registrado = true;
+                                    }
+                                    setCopiedCobranca(false);
+                                    setCobrancaModal({
+                                      titulo: "Cobrança de Mensalidade Vencida (WhatsApp)",
+                                      alunoNome,
+                                      telefone: alunoRel?.whatsapp || alunoRel?.celular || alunoRel?.telefone,
+                                      texto,
+                                      registrado,
+                                    });
+                                  }}
+                                  className="px-2 py-1 bg-emerald-900/80 hover:bg-emerald-800 border border-emerald-700 text-emerald-100 text-[10px] font-bold rounded-lg cursor-pointer flex items-center gap-1"
+                                  title="Gerar texto pronto de cobrança com valor, competência e Pix e registrar o envio sem disparar automaticamente"
+                                >
+                                  <MessageSquare className="w-3 h-3" />
+                                  {p.cobrancaEnviadaEm ? "Reenviar Cobrança" : "Cobrar WhatsApp"}
+                                </button>
+                              )}
+                              {!info.isPago && !info.isIsento && activeRole === "ADMIN" && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setPixTarget(p);
+                                    setPixAlunoId(p.alunoId);
+                                    setPixCompetencia(comp);
+                                    setPixDataPagamento(getDataHojeSaoPaulo());
+                                    setPixValorPago(valPrev);
+                                    setPixReferencia(p.pixReferencia || "");
+                                    setPixComprovante(p.pixComprovante || "");
+                                    setPixObservacoes(p.observacoes || "");
+                                    setPixErrorMsg(null);
+                                    setPixModalOpen(true);
+                                  }}
+                                  className="px-2 py-1 bg-sky-950/80 hover:bg-sky-900 border border-sky-800 text-sky-300 text-[10px] font-bold rounded-lg cursor-pointer"
+                                  title="Conciliar pagamento via Pix com referência/comprovante"
+                                >
+                                  Conciliar Pix
+                                </button>
+                              )}
                               {!info.isPago && !info.isIsento && (
                                 <button
                                   type="button"
@@ -2148,6 +2953,7 @@ export default function AdminPanel({
                                     setBaixaDataPagamento(getDataHojeSaoPaulo());
                                     setBaixaValorPago(valPrev);
                                     setBaixaFormaPagamento(p.formaPagamento || "PIX");
+                                    setBaixaPixReferencia(p.pixReferencia || "");
                                     setBaixaObservacoes(p.observacoes || "");
                                   }}
                                   className="px-2 py-1 bg-emerald-950/80 hover:bg-emerald-900 text-emerald-450 text-[10px] font-bold rounded-lg cursor-pointer"
@@ -3036,6 +3842,17 @@ export default function AdminPanel({
                     value={configEndereco}
                     onChange={(e) => setConfigEndereco(e.target.value)}
                     className="w-full p-2 rounded bg-zinc-900 border border-zinc-800 text-xs text-white focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-2 pt-1 border-t border-zinc-900">
+                  <label className="text-[11px] text-zinc-300 block">Chave / Código Pix da Academia (opcional)</label>
+                  <input
+                    type="text"
+                    value={configChavePix}
+                    onChange={(e) => setConfigChavePix(e.target.value)}
+                    placeholder="Chave Pix ou Copia e Cola exibido nas cobranças"
+                    className="w-full p-2 rounded bg-zinc-900 border border-zinc-800 text-xs text-emerald-300 font-mono focus:outline-none"
                   />
                 </div>
               </div>

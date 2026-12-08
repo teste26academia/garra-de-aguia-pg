@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { 
   Calendar, 
   Clock, 
@@ -15,25 +15,39 @@ import {
   UserPlus,
   ClipboardCheck,
   DollarSign,
-  UserCheck
+  UserCheck,
+  Check,
+  X,
+  CheckCircle2,
+  Eye,
+  BookOpen,
+  MessageSquare,
+  CalendarDays
 } from "lucide-react";
 import { EagleClawLogo } from "./BrasaoOficial";
 import { Presenca, Aluno, Pagamento, GlobalConfigs, Turma, Exame, Produto, Venda, Familia } from "../types";
 import {
+  buscarPresencaNaAula,
   extrairInicioFimHorario,
   extrairModalidadeLimpa,
   getDataHojeSaoPaulo,
   getDiaSemanaPorData,
   getMinutosAgoraSaoPaulo,
+  isPresencaPendente,
+  isPresencaValidaRealizada,
 } from "../utils/frequenciaSemanal";
 import {
+  formatarDataBR,
   getCompetenciaAtualSaoPaulo,
   isMensalidadeIsenta,
   isMensalidadePaga,
   isMensalidadeVencida,
+  jaPossuiLembrete3Dias,
+  normalizarDataIso,
   obterCompetencia,
   obterDataPagamento,
   obterDataVencimento,
+  obterDiasParaVencimento,
   obterValorPago,
   obterValorPrevisto,
 } from "../utils/financeiroMensalidades";
@@ -71,6 +85,21 @@ interface DashboardProps {
   onAbrirCadastroAluno?: () => void;
   onAbrirPagamentos?: () => void;
   onAbrirPortalAluno?: () => void;
+  onAprovarPresenca?: (presId: string) => Promise<void> | void;
+  onDarBaixaMensalidade?: (pagamento: Pagamento) => Promise<void> | void;
+  onAbrirFichaAluno?: (aluno: Aluno) => void;
+  onIrParaPresencas?: (filtro?: "PENDING" | "APPROVED" | "REJECTED") => void;
+  onIrParaFinanceiro?: (filtro?: "TODAS" | "PENDENTES" | "VENCIDAS" | "PAGAS") => void;
+  onIrParaAulas?: (turmaId?: string) => void;
+}
+
+function subtrairDiasIso(dataIso: string, dias: number): string {
+  const [ano, mes, dia] = dataIso.split("-").map(Number);
+  const dt = new Date(Date.UTC(ano, mes - 1, dia - dias, 12, 0, 0));
+  const y = dt.getUTCFullYear();
+  const m = String(dt.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(dt.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
 }
 
 export function Dashboard({
@@ -93,8 +122,19 @@ export function Dashboard({
   isAdminUser = false,
   onAbrirCadastroAluno,
   onAbrirPagamentos,
-  onAbrirPortalAluno
+  onAbrirPortalAluno,
+  onAprovarPresenca,
+  onDarBaixaMensalidade,
+  onAbrirFichaAluno,
+  onIrParaPresencas,
+  onIrParaFinanceiro,
+  onIrParaAulas
 }: DashboardProps) {
+  const [approvingId, setApprovingId] = useState<string | null>(null);
+  const [settlingPayId, setSettlingPayId] = useState<string | null>(null);
+  const [turmaModalHoje, setTurmaModalHoje] = useState<Turma | null>(null);
+  const [centralFeedback, setCentralFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+
   // Data atual no fuso oficial da academia (America/Sao_Paulo)
   const hojeIso = getDataHojeSaoPaulo();
   const currentMonthPrefix = hojeIso.substring(0, 7); // Ex: "2026-12"
@@ -188,12 +228,528 @@ export function Dashboard({
     return h.valido && h.inicioMin > minutosAgora;
   });
 
+  // Dados da Central do Dia (Admin)
+  const presencasPendentesHoje = [...presencas]
+    .filter((p) => isPresencaPendente(p.status))
+    .sort((a, b) => (b.data || "").localeCompare(a.data || ""));
+
+  const mensalidadesVencendoOuVencidas = pagamentos
+    .filter((p) => {
+      if (isMensalidadePaga(p) || isMensalidadeIsenta(p)) return false;
+      const venc = obterDataVencimento(p);
+      return venc === hojeIso || isMensalidadeVencida(p, hojeIso);
+    })
+    .sort((a, b) => {
+      const va = obterDataVencimento(a);
+      const vb = obterDataVencimento(b);
+      const aHoje = va === hojeIso ? 0 : 1;
+      const bHoje = vb === hojeIso ? 0 : 1;
+      if (aHoje !== bHoje) return aHoje - bHoje;
+      return va.localeCompare(vb);
+    });
+
+  const mensalidadesVencendoHojeCount = mensalidadesVencendoOuVencidas.filter(
+    (p) => obterDataVencimento(p) === hojeIso
+  ).length;
+  const mensalidadesVencidasCriticasCount = mensalidadesVencendoOuVencidas.filter(
+    (p) => isMensalidadeVencida(p, hojeIso)
+  ).length;
+
+  const lembretes3DiasPendentesCount = pagamentos.filter((p) => {
+    const dias = obterDiasParaVencimento(p, hojeIso);
+    if (dias === null || dias < 0 || dias > 3) return false;
+    const al = alunos.find((a) => a.id === p.alunoId);
+    return !jaPossuiLembrete3Dias(p, al);
+  }).length;
+
+  const dataLimite7Dias = subtrairDiasIso(hojeIso, 7);
+  const alunosNovosOuRecentes = [...alunos]
+    .filter((a) => {
+      const st = (a.status || "").toUpperCase().trim();
+      const matIso = normalizarDataIso(a.dataMatricula);
+      return st === "PENDENTE" || (matIso !== "" && matIso >= dataLimite7Dias);
+    })
+    .sort((a, b) => {
+      const da = normalizarDataIso(a.dataMatricula);
+      const db = normalizarDataIso(b.dataMatricula);
+      if (da !== db) return db.localeCompare(da);
+      return (b.id || "").localeCompare(a.id || "");
+    });
+
+  const alunosParaExibirNoBloco =
+    alunosNovosOuRecentes.length > 0
+      ? alunosNovosOuRecentes
+      : [...alunos]
+          .sort((a, b) => {
+            const da = normalizarDataIso(a.dataMatricula);
+            const db = normalizarDataIso(b.dataMatricula);
+            if (da !== db) return db.localeCompare(da);
+            return (b.id || "").localeCompare(a.id || "");
+          })
+          .slice(0, 5);
+
+  const handleQuickApprovePresenca = async (presId: string, alunoNome?: string) => {
+    if (!onAprovarPresenca || approvingId) return;
+    setApprovingId(presId);
+    try {
+      await onAprovarPresenca(presId);
+      setCentralFeedback({
+        type: "success",
+        text: `Presença de ${alunoNome || "aluno"} aprovada com sucesso!`,
+      });
+      setTimeout(() => setCentralFeedback(null), 4000);
+    } catch (err: any) {
+      setCentralFeedback({
+        type: "error",
+        text: err?.message || "Erro ao aprovar presença.",
+      });
+    } finally {
+      setApprovingId(null);
+    }
+  };
+
+  const handleQuickBaixaMensalidade = async (pag: Pagamento) => {
+    if (!onDarBaixaMensalidade || settlingPayId) return;
+    setSettlingPayId(pag.id);
+    try {
+      await onDarBaixaMensalidade(pag);
+      setCentralFeedback({
+        type: "success",
+        text: `Baixa registrada para ${pag.alunoNome || "aluno"} (Comp. ${obterCompetencia(pag) || "-"}) mantendo o vencimento original.`,
+      });
+      setTimeout(() => setCentralFeedback(null), 4500);
+    } catch (err: any) {
+      setCentralFeedback({
+        type: "error",
+        text: err?.message || "Erro ao registrar baixa da mensalidade.",
+      });
+    } finally {
+      setSettlingPayId(null);
+    }
+  };
+
   return (
     <div className="space-y-4 animate-fadeIn" id="dashboard-tab-content">
       
-      {/* 1. SE FOR ADMIN OU INSTRUTOR - PAINEL DO ADMINISTRADOR */}
-      {activeRole !== "ALUNO" ? (
+      {/* 1. SE FOR ADMIN - PAINEL DO ADMINISTRADOR (INALTERADO) */}
+      {activeRole === "ADMIN" ? (
         <div className="space-y-4 font-sans text-left">
+          {/* CENTRAL DO DIA (EXCLUSIVO ADMIN) NO TOPO DO DASHBOARD */}
+          {activeRole === "ADMIN" && (
+            <section
+              id="central-do-dia-admin"
+              className="bg-zinc-950 border border-red-900/50 rounded-2xl p-4 space-y-3.5 shadow-xl"
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-zinc-900 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-red-500 animate-pulse" />
+                  <div>
+                    <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-white">
+                      Central do Dia
+                    </h3>
+                    <p className="text-[10px] font-mono text-zinc-400">
+                      Operação rápida de hoje ({formatarDataBR(hojeIso)} · {diaHojeInfo.curto}) sem sair do Dashboard
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[10px] font-mono text-amber-400 bg-amber-950/30 border border-amber-900/50 px-2.5 py-1 rounded-lg self-start sm:self-auto">
+                  Ações em 1 clique
+                </span>
+              </div>
+
+              {centralFeedback && (
+                <div
+                  className={`p-2.5 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 animate-fadeIn ${
+                    centralFeedback.type === "success"
+                      ? "bg-emerald-950/60 border-emerald-800 text-emerald-300"
+                      : "bg-red-950/60 border-red-800 text-red-300"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 shrink-0" />
+                    {centralFeedback.text}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setCentralFeedback(null)}
+                    className="text-zinc-400 hover:text-white"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                {/* BLOCO 1: AULAS DE HOJE */}
+                <div className="bg-black/60 border border-zinc-900 rounded-xl p-3.5 space-y-2.5 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 border-b border-zinc-900 pb-2">
+                    <div className="flex items-center gap-1.5">
+                      <Calendar className="w-4 h-4 text-amber-500" />
+                      <h4 className="text-[11px] font-black uppercase tracking-wider text-amber-400 font-mono">
+                        1. Aulas de Hoje
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => (onIrParaAulas ? onIrParaAulas() : setActiveBottomTab("aulas"))}
+                      className="px-2 py-0.5 rounded-full bg-amber-950/60 hover:bg-amber-900/60 border border-amber-800/70 text-[10px] font-mono font-black text-amber-300 transition-colors cursor-pointer"
+                      title="Abrir lista completa da Grade de Aulas"
+                    >
+                      {aulasDeHoje.length} {aulasDeHoje.length === 1 ? "aula" : "aulas"} ↗
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5 flex-1">
+                    {aulasDeHoje.length === 0 ? (
+                      <p className="text-[11px] text-zinc-500 py-4 text-center font-mono">
+                        Nenhuma aula programada para {diaHojeInfo.curto}.
+                      </p>
+                    ) : (
+                      aulasDeHoje.map((t) => {
+                        const h = extrairInicioFimHorario(t.horario);
+                        const emAndamento = h.valido && minutosAgora >= h.inicioMin && minutosAgora <= h.fimMin;
+                        const encerrada = h.valido && h.fimMin < minutosAgora;
+
+                        return (
+                          <div
+                            key={t.id}
+                            className={`p-2.5 rounded-xl border flex items-center justify-between gap-2 ${
+                              emAndamento
+                                ? "bg-emerald-950/20 border-emerald-800/60"
+                                : "bg-zinc-950 border-zinc-900"
+                            }`}
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-[11px] font-bold text-white truncate">
+                                  {extrairModalidadeLimpa(t)}
+                                </span>
+                                {emAndamento && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 text-[8px] font-mono font-black uppercase">
+                                    Agora
+                                  </span>
+                                )}
+                                {encerrada && (
+                                  <span className="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-500 border border-zinc-800 text-[8px] font-mono uppercase">
+                                    Encerrada
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] font-mono text-zinc-400 truncate">
+                                {t.horario} · {t.instrutorNome || "Instrutor"}
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setTurmaModalHoje(t)}
+                              className="px-2.5 py-1.5 rounded-lg bg-red-800 hover:bg-red-700 text-white text-[10px] font-black uppercase tracking-wider shrink-0 cursor-pointer transition-colors flex items-center gap-1"
+                            >
+                              <BookOpen className="w-3 h-3" />
+                              Abrir aula
+                            </button>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* BLOCO 2: PRESENÇAS PENDENTES PARA APROVAR */}
+                <div className="bg-black/60 border border-zinc-900 rounded-xl p-3.5 space-y-2.5 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 border-b border-zinc-900 pb-2">
+                    <div className="flex items-center gap-1.5">
+                      <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+                      <h4 className="text-[11px] font-black uppercase tracking-wider text-emerald-400 font-mono">
+                        2. Presenças Pendentes
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => (onIrParaPresencas ? onIrParaPresencas("PENDING") : setActiveBottomTab("presencas"))}
+                      className="px-2 py-0.5 rounded-full bg-red-950/70 hover:bg-red-900/70 border border-red-800/70 text-[10px] font-mono font-black text-red-300 transition-colors cursor-pointer"
+                      title="Abrir lista completa de Presenças Pendentes"
+                    >
+                      {presencasPendentesHoje.length} {presencasPendentesHoje.length === 1 ? "pendente" : "pendentes"} ↗
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5 flex-1">
+                    {presencasPendentesHoje.length === 0 ? (
+                      <p className="text-[11px] text-emerald-400/90 py-4 text-center font-mono">
+                        Nenhuma presença pendente de aprovação.
+                      </p>
+                    ) : (
+                      presencasPendentesHoje.map((p) => {
+                        const alunoRel = alunos.find((a) => a.id === p.alunoId);
+                        const turmaRel = turmas.find((t) => t.id === p.turmaId);
+                        const isHoje = p.data === hojeIso;
+                        return (
+                          <div
+                            key={p.id}
+                            className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-900 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {alunoRel && onAbrirFichaAluno ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAbrirFichaAluno(alunoRel)}
+                                    title="Abrir Ficha 360 do aluno"
+                                    className="text-[11px] font-bold text-white hover:text-amber-400 hover:underline truncate text-left cursor-pointer"
+                                  >
+                                    {p.alunoNome || alunoRel.nome}
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] font-bold text-white truncate">
+                                    {p.alunoNome || alunoRel?.nome || "Aluno"}
+                                  </span>
+                                )}
+                                {isHoje && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 text-[8px] font-mono font-black uppercase">
+                                    Hoje
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-[10px] font-mono text-zinc-400 truncate">
+                                {formatarDataBR(p.data)} · {p.modalidade || turmaRel?.nomeEstilo || "Aula"}
+                                {p.horario ? ` (${p.horario})` : ""}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {alunoRel && onAbrirFichaAluno && (
+                                <button
+                                  type="button"
+                                  onClick={() => onAbrirFichaAluno(alunoRel)}
+                                  className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                                  title="Abrir ficha do aluno"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={approvingId === p.id || !onAprovarPresenca}
+                                onClick={() => handleQuickApprovePresenca(p.id, p.alunoNome || alunoRel?.nome)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-black uppercase tracking-wider cursor-pointer transition-colors flex items-center gap-1"
+                              >
+                                <Check className="w-3 h-3" />
+                                {approvingId === p.id ? "Gravando..." : "Aprovar"}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* BLOCO 3: MENSALIDADES VENCENDO HOJE E VENCIDAS */}
+                <div className="bg-black/60 border border-zinc-900 rounded-xl p-3.5 space-y-2.5 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 border-b border-zinc-900 pb-2 flex-wrap">
+                    <div className="flex items-center gap-1.5">
+                      <DollarSign className="w-4 h-4 text-rose-400" />
+                      <h4 className="text-[11px] font-black uppercase tracking-wider text-rose-400 font-mono">
+                        3. Mensalidades Hoje &amp; Vencidas
+                      </h4>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => (onIrParaFinanceiro ? onIrParaFinanceiro("PENDENTES") : setActiveBottomTab("financeiro"))}
+                        className="px-2 py-0.5 rounded-full bg-amber-950/60 hover:bg-amber-900/60 border border-amber-800/70 text-[9.5px] font-mono font-black text-amber-300 transition-colors cursor-pointer"
+                        title="Abrir Pendentes no Financeiro"
+                      >
+                        {mensalidadesVencendoHojeCount} hoje
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => (onIrParaFinanceiro ? onIrParaFinanceiro("VENCIDAS") : setActiveBottomTab("financeiro"))}
+                        className="px-2 py-0.5 rounded-full bg-rose-950/70 hover:bg-rose-900/70 border border-rose-800/70 text-[9.5px] font-mono font-black text-rose-300 transition-colors cursor-pointer"
+                        title="Abrir Vencidas no Financeiro"
+                      >
+                        {mensalidadesVencidasCriticasCount} vencidas ↗
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5 flex-1">
+                    {mensalidadesVencendoOuVencidas.length === 0 ? (
+                      <p className="text-[11px] text-emerald-400/90 py-4 text-center font-mono">
+                        Nenhuma mensalidade vencendo hoje ou em atraso.
+                      </p>
+                    ) : (
+                      mensalidadesVencendoOuVencidas.map((pag) => {
+                        const venc = obterDataVencimento(pag);
+                        const comp = obterCompetencia(pag);
+                        const prev = obterValorPrevisto(pag);
+                        const venceHoje = venc === hojeIso;
+                        const alunoRel = alunos.find((a) => a.id === pag.alunoId);
+                        return (
+                          <div
+                            key={pag.id}
+                            className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-900 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {alunoRel && onAbrirFichaAluno ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onAbrirFichaAluno(alunoRel)}
+                                    title="Abrir Ficha 360 do aluno"
+                                    className="text-[11px] font-bold text-white hover:text-amber-400 hover:underline truncate text-left cursor-pointer"
+                                  >
+                                    {pag.alunoNome || alunoRel.nome}
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] font-bold text-white truncate">
+                                    {pag.alunoNome || alunoRel?.nome || "Aluno"}
+                                  </span>
+                                )}
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[8px] font-mono font-black uppercase border ${
+                                    venceHoje
+                                      ? "bg-amber-950 text-amber-300 border-amber-800"
+                                      : "bg-rose-950 text-rose-300 border-rose-800"
+                                  }`}
+                                >
+                                  {venceHoje ? "Vence hoje" : "Vencida"}
+                                </span>
+                              </div>
+                              <p className="text-[10px] font-mono text-zinc-400 truncate">
+                                Comp: {comp || "-"} · Venc: {venc ? formatarDataBR(venc) : "-"} ·{" "}
+                                <strong className="text-zinc-200">R$ {prev.toFixed(2)}</strong>
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              {alunoRel && onAbrirFichaAluno && (
+                                <button
+                                  type="button"
+                                  onClick={() => onAbrirFichaAluno(alunoRel)}
+                                  className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-300 hover:text-white cursor-pointer"
+                                  title="Abrir ficha do aluno"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                disabled={settlingPayId === pag.id || !onDarBaixaMensalidade}
+                                onClick={() => handleQuickBaixaMensalidade(pag)}
+                                className="px-2.5 py-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-[10px] font-black uppercase tracking-wider cursor-pointer transition-colors shrink-0"
+                                title="Baixa em 1 clique com data de pagamento de hoje mantendo competência e vencimento originais (para baixa detalhada, abra a ficha)"
+                              >
+                                {settlingPayId === pag.id ? "Baixando..." : "Baixa 1 clique"}
+                              </button>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                  {lembretes3DiasPendentesCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => (onIrParaFinanceiro ? onIrParaFinanceiro("PENDENTES") : setActiveBottomTab("financeiro"))}
+                      className="w-full text-left px-2.5 py-1.5 rounded-lg bg-sky-950/40 hover:bg-sky-950/70 border border-sky-800/60 text-[10px] font-mono text-sky-300 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <span>
+                        🔔 {lembretes3DiasPendentesCount} mensalidade(s) vencendo em até 3 dias sem lembrete
+                      </span>
+                      <span className="font-bold underline shrink-0">Gerar avisos ↗</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* BLOCO 4: ALUNOS NOVOS / CADASTROS RECENTES */}
+                <div className="bg-black/60 border border-zinc-900 rounded-xl p-3.5 space-y-2.5 flex flex-col">
+                  <div className="flex items-center justify-between gap-2 border-b border-zinc-900 pb-2">
+                    <div className="flex items-center gap-1.5">
+                      <UserPlus className="w-4 h-4 text-sky-400" />
+                      <h4 className="text-[11px] font-black uppercase tracking-wider text-sky-400 font-mono">
+                        4. Alunos Novos / Recentes
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveBottomTab("alunos")}
+                      className="px-2 py-0.5 rounded-full bg-sky-950/60 hover:bg-sky-900/60 border border-sky-800/70 text-[10px] font-mono font-black text-sky-300 transition-colors cursor-pointer"
+                      title="Abrir Quadro de Alunos"
+                    >
+                      {alunosNovosOuRecentes.length} recentes ↗
+                    </button>
+                  </div>
+
+                  <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5 flex-1">
+                    {alunosParaExibirNoBloco.length === 0 ? (
+                      <p className="text-[11px] text-zinc-500 py-4 text-center font-mono">
+                        Nenhum aluno cadastrado ainda.
+                      </p>
+                    ) : (
+                      <>
+                        {alunosNovosOuRecentes.length === 0 && (
+                          <p className="text-[9.5px] font-mono text-zinc-500 px-1">
+                            Sem novos nos últimos 7 dias — últimos cadastros:
+                          </p>
+                        )}
+                        {alunosParaExibirNoBloco.map((al) => {
+                          const matIso = normalizarDataIso(al.dataMatricula);
+                          const isHoje = matIso === hojeIso;
+                          const isPendente = (al.status || "").toUpperCase().trim() === "PENDENTE";
+                          return (
+                            <div
+                              key={al.id}
+                              className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-900 flex items-center justify-between gap-2"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  {onAbrirFichaAluno ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => onAbrirFichaAluno(al)}
+                                      title="Abrir Ficha 360 do aluno"
+                                      className="text-[11px] font-bold text-white hover:text-amber-400 hover:underline truncate text-left cursor-pointer"
+                                    >
+                                      {al.nome}
+                                    </button>
+                                  ) : (
+                                    <span className="text-[11px] font-bold text-white truncate">
+                                      {al.nome}
+                                    </span>
+                                  )}
+                                  {isHoje && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-950 text-sky-300 border border-sky-800 text-[8px] font-mono font-black uppercase">
+                                      Hoje
+                                    </span>
+                                  )}
+                                  {isPendente && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800 text-[8px] font-mono font-black uppercase">
+                                      Pendente
+                                    </span>
+                                  )}
+                                </div>
+                                <p className="text-[10px] font-mono text-zinc-400 truncate">
+                                  Matrícula: {matIso ? formatarDataBR(matIso) : "---"} · {al.modalidade || "Kung Fu"}
+                                </p>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => (onAbrirFichaAluno ? onAbrirFichaAluno(al) : setActiveBottomTab("alunos"))}
+                                className="px-2.5 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white text-[10px] font-black uppercase tracking-wider shrink-0 cursor-pointer transition-colors flex items-center gap-1"
+                              >
+                                <Eye className="w-3 h-3" />
+                                Abrir ficha
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* AGENDA INTELIGENTE DE HOJE + GRADE DO DIA + PAINEL DE AÇÕES (ATALHOS) */}
           <div className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4 space-y-3" id="agenda-inteligente-hoje">
             <div className="flex items-center justify-between border-b border-zinc-900 pb-2">
@@ -568,9 +1124,270 @@ export function Dashboard({
           </div>
 
         </div>
+      ) : activeRole === "INSTRUTOR" ? (
+
+        /* 2. SE FOR INSTRUTOR - PAINEL SIMPLIFICADO (APENAS TURMAS DE HOJE, CHAMADA RÁPIDA E ALUNOS DAS TURMAS) */
+        <div className="space-y-4 font-sans text-left" id="painel-instrutor-hoje">
+          <section className="bg-zinc-950 border border-red-900/50 rounded-2xl p-4 sm:p-5 space-y-4 shadow-xl">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-900 pb-3">
+              <div>
+                <span className="text-[10px] font-mono uppercase tracking-widest text-amber-500 font-bold block">
+                  Painel do Instrutor · Hoje
+                </span>
+                <h3 className="text-base sm:text-lg font-black text-white tracking-tight">
+                  Minhas Turmas de Hoje ({formatarDataBR(hojeIso)} · {diaHojeInfo.curto})
+                </h3>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => (onIrParaAulas ? onIrParaAulas() : setActiveBottomTab("aulas"))}
+                  className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black uppercase tracking-wider flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <ClipboardCheck className="w-4 h-4" />
+                  Fazer Chamada Rápida
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("alunos")}
+                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Users className="w-4 h-4 text-sky-400" />
+                  Meus Alunos ({alunos.length})
+                </button>
+              </div>
+            </div>
+
+            {centralFeedback && (
+              <div
+                className={`p-2.5 rounded-xl border text-xs font-mono flex items-center justify-between gap-2 animate-fadeIn ${
+                  centralFeedback.type === "success"
+                    ? "bg-emerald-950/60 border-emerald-800 text-emerald-300"
+                    : "bg-red-950/60 border-red-800 text-red-300"
+                }`}
+              >
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  {centralFeedback.text}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCentralFeedback(null)}
+                  className="text-zinc-400 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              {/* BLOCO 1: TURMAS DE HOJE DO INSTRUTOR */}
+              <div className="lg:col-span-6 bg-black/60 border border-zinc-900 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-900 pb-2">
+                  <div className="flex items-center gap-1.5">
+                    <Calendar className="w-4 h-4 text-amber-500" />
+                    <h4 className="text-[11px] font-black uppercase tracking-wider text-amber-400 font-mono">
+                      Turmas de Hoje
+                    </h4>
+                  </div>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-950/60 border border-amber-800/70 text-[10px] font-mono font-black text-amber-300">
+                    {aulasDeHoje.length} {aulasDeHoje.length === 1 ? "turma" : "turmas"}
+                  </span>
+                </div>
+
+                {aulasDeHoje.length === 0 ? (
+                  <p className="text-xs text-zinc-400 py-6 text-center font-mono">
+                    Você não possui turmas programadas para hoje ({diaHojeInfo.completo}).
+                  </p>
+                ) : (
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                    {aulasDeHoje.map((t) => {
+                      const h = extrairInicioFimHorario(t.horario);
+                      const emAndamento = h.valido && minutosAgora >= h.inicioMin && minutosAgora <= h.fimMin;
+                      const encerrada = h.valido && h.fimMin < minutosAgora;
+                      const confirmadosNaAula = presencas.filter(
+                        (p) =>
+                          p.data === hojeIso &&
+                          isPresencaValidaRealizada(p.status) &&
+                          (p.turmaId === t.id || (!p.turmaId && p.horario === t.horario))
+                      ).length;
+
+                      return (
+                        <div
+                          key={t.id}
+                          className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                            emAndamento
+                              ? "bg-emerald-950/20 border-emerald-800/60"
+                              : "bg-zinc-950 border-zinc-900"
+                          }`}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold text-white truncate">
+                                {extrairModalidadeLimpa(t)}
+                              </span>
+                              {emAndamento && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 text-[9px] font-mono font-black uppercase">
+                                  Agora
+                                </span>
+                              )}
+                              {encerrada && (
+                                <span className="px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-400 border border-zinc-800 text-[9px] font-mono uppercase">
+                                  Encerrada
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] font-mono text-zinc-400 truncate">
+                              {t.horario} · {confirmadosNaAula} presente(s) hoje
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setTurmaModalHoje(t)}
+                              className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-zinc-200 text-[10px] font-bold cursor-pointer"
+                            >
+                              Ver aula
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => (onIrParaAulas ? onIrParaAulas(t.id) : setActiveBottomTab("aulas"))}
+                              className="px-3 py-1.5 rounded-lg bg-red-800 hover:bg-red-700 text-white text-[10px] font-black uppercase tracking-wider cursor-pointer"
+                            >
+                              Chamada
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* BLOCO 2: PRESENÇAS PENDENTES E CHAMADA RÁPIDA */}
+              <div className="lg:col-span-6 bg-black/60 border border-zinc-900 rounded-xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 border-b border-zinc-900 pb-2">
+                  <div className="flex items-center gap-1.5">
+                    <ClipboardCheck className="w-4 h-4 text-emerald-400" />
+                    <h4 className="text-[11px] font-black uppercase tracking-wider text-emerald-400 font-mono">
+                      Check-ins Pendentes
+                    </h4>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => (onIrParaPresencas ? onIrParaPresencas("PENDING") : setActiveBottomTab("presencas"))}
+                    className="px-2 py-0.5 rounded-full bg-red-950/70 hover:bg-red-900/70 border border-red-800/70 text-[10px] font-mono font-black text-red-300 cursor-pointer"
+                  >
+                    {presencasPendentesHoje.length} {presencasPendentesHoje.length === 1 ? "pendente" : "pendentes"} ↗
+                  </button>
+                </div>
+
+                {presencasPendentesHoje.length === 0 ? (
+                  <div className="py-6 text-center space-y-2">
+                    <p className="text-xs text-emerald-400/90 font-mono">
+                      Nenhum check-in pendente das suas turmas.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveBottomTab("presencas")}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[11px] font-bold text-amber-400 cursor-pointer"
+                    >
+                      Abrir Chamada Rápida
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                    {presencasPendentesHoje.map((p) => {
+                      const alunoRel = alunos.find((a) => a.id === p.alunoId);
+                      const turmaRel = turmas.find((t) => t.id === p.turmaId);
+                      return (
+                        <div
+                          key={p.id}
+                          className="p-2.5 rounded-xl bg-zinc-950 border border-zinc-900 flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            {alunoRel && onAbrirFichaAluno ? (
+                              <button
+                                type="button"
+                                onClick={() => onAbrirFichaAluno(alunoRel)}
+                                className="text-xs font-bold text-white hover:text-amber-400 hover:underline truncate text-left cursor-pointer block"
+                              >
+                                {p.alunoNome || alunoRel.nome}
+                              </button>
+                            ) : (
+                              <span className="text-xs font-bold text-white truncate block">
+                                {p.alunoNome || alunoRel?.nome || "Aluno"}
+                              </span>
+                            )}
+                            <p className="text-[10px] font-mono text-zinc-400 truncate">
+                              {formatarDataBR(p.data)} · {p.modalidade || turmaRel?.nomeEstilo || "Aula"}
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={approvingId === p.id || !onAprovarPresenca}
+                            onClick={() => handleQuickApprovePresenca(p.id, p.alunoNome || alunoRel?.nome)}
+                            className="px-3 py-1.5 rounded-lg bg-emerald-800 hover:bg-emerald-700 disabled:opacity-50 text-white text-[10px] font-black uppercase tracking-wider cursor-pointer shrink-0 flex items-center gap-1"
+                          >
+                            <Check className="w-3 h-3" />
+                            {approvingId === p.id ? "Salvando..." : "Aprovar"}
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* BLOCO 3: ALUNOS DAS TURMAS DO INSTRUTOR */}
+            <div className="bg-black/60 border border-zinc-900 rounded-xl p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 border-b border-zinc-900 pb-2">
+                <div className="flex items-center gap-1.5">
+                  <Users className="w-4 h-4 text-sky-400" />
+                  <h4 className="text-[11px] font-black uppercase tracking-wider text-sky-400 font-mono">
+                    Alunos das Minhas Turmas ({alunos.length})
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setActiveBottomTab("alunos")}
+                  className="text-[10px] font-mono font-bold text-sky-300 hover:underline cursor-pointer"
+                >
+                  Ver todos ↗
+                </button>
+              </div>
+
+              {alunos.length === 0 ? (
+                <p className="text-xs text-zinc-500 py-4 text-center font-mono">
+                  Nenhum aluno vinculado às suas turmas no momento.
+                </p>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-60 overflow-y-auto pr-0.5">
+                  {alunos.slice(0, 12).map((al) => (
+                    <button
+                      key={al.id}
+                      type="button"
+                      onClick={() => onAbrirFichaAluno && onAbrirFichaAluno(al)}
+                      className="p-2.5 rounded-xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-900 hover:border-zinc-700 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-bold text-white truncate">{al.nome}</p>
+                        <p className="text-[10px] font-mono text-zinc-400 truncate">
+                          {al.modalidade || "Kung Fu"} · {al.graduacao || "Branca"}
+                        </p>
+                      </div>
+                      <Eye className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
       ) : (
         
-        /* 2. SE FOR ALUNO REGULAR - PAINEL DO ALUNO */
+        /* 3. SE FOR ALUNO REGULAR - PAINEL DO ALUNO */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4" id="student-dashboard-panels">
           <div className="col-span-1 md:col-span-2 bg-[#0d0d0e]/60 border border-zinc-900 rounded-3xl p-5.5 text-left space-y-4">
             <div className="space-y-1">
@@ -694,6 +1511,144 @@ export function Dashboard({
               </div>
             </div>
           </div>
+
+          {/* Minha Turma & Grade */}
+          <div className="bg-zinc-950 border border-zinc-900 p-5 rounded-3xl text-left space-y-3 flex flex-col justify-between" id="student-turma-grade-card">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CalendarDays className="w-5 h-5 text-amber-500" />
+                <div>
+                  <h4 className="text-xs font-black uppercase text-zinc-200">Minha Turma &amp; Grade</h4>
+                  <p className="text-[10px] text-zinc-500 font-sans">Horários e dias de treino</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveBottomTab("presencas")}
+                className="text-[10px] font-mono font-bold text-amber-400 hover:underline cursor-pointer"
+              >
+                Ver treinos ↗
+              </button>
+            </div>
+
+            {defaultStudentTurma ? (
+              <div className="bg-black/50 border border-zinc-900 rounded-2xl p-3.5 space-y-1.5 text-xs">
+                <p className="font-bold text-white">{defaultStudentTurma.nomeEstilo}</p>
+                <p className="text-[11px] font-mono text-amber-400">
+                  {defaultStudentTurma.horario || "Horário a confirmar"} ·{" "}
+                  {Array.isArray(defaultStudentTurma.diasSemana) && defaultStudentTurma.diasSemana.length > 0
+                    ? defaultStudentTurma.diasSemana.join(", ")
+                    : "Grade semanal"}
+                </p>
+                <p className="text-[10px] text-zinc-400">
+                  Instrutor: <strong className="text-zinc-200">{defaultStudentTurma.instrutorNome || "Professor"}</strong>
+                </p>
+              </div>
+            ) : (
+              <div className="bg-black/50 border border-zinc-900 rounded-2xl p-3.5 text-xs text-zinc-400">
+                Modalidade: <strong className="text-white">{defaultStudent?.modalidade || "Kung Fu"}</strong> · Consulte sua turma na aba Treinos/Turmas.
+              </div>
+            )}
+          </div>
+
+          {/* Minhas Mensalidades (Resumo exclusivo do aluno) */}
+          <div className="bg-zinc-950 border border-zinc-900 p-5 rounded-3xl text-left space-y-3 flex flex-col justify-between" id="student-mensalidades-summary">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <CreditCard className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h4 className="text-xs font-black uppercase text-zinc-200">Minhas Mensalidades</h4>
+                  <p className="text-[10px] text-zinc-500 font-sans">Acompanhamento financeiro pessoal</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveBottomTab("relatorios")}
+                className="text-[10px] font-mono font-bold text-emerald-400 hover:underline cursor-pointer"
+              >
+                Abrir mensalidades ↗
+              </button>
+            </div>
+
+            {(() => {
+              const minhasMensalidades = pagamentos
+                .filter((p) => p.alunoId === studentId)
+                .sort((a, b) => obterDataVencimento(b).localeCompare(obterDataVencimento(a)));
+              const emAberto = minhasMensalidades.filter((p) => !isMensalidadePaga(p) && !isMensalidadeIsenta(p));
+              const vencidas = emAberto.filter((p) => isMensalidadeVencida(p, hojeIso));
+              const proxima = emAberto[0] || minhasMensalidades[0];
+
+              return minhasMensalidades.length === 0 ? (
+                <p className="text-xs text-zinc-400 bg-black/50 border border-zinc-900 rounded-2xl p-3.5">
+                  Nenhuma mensalidade lançada para sua matrícula até o momento.
+                </p>
+              ) : (
+                <div className="bg-black/50 border border-zinc-900 rounded-2xl p-3.5 space-y-1.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-400 font-mono text-[11px]">
+                      {vencidas.length > 0
+                        ? `${vencidas.length} vencida(s)`
+                        : emAberto.length > 0
+                        ? `${emAberto.length} em aberto`
+                        : "Tudo em dia"}
+                    </span>
+                    <span className="font-mono font-bold text-white">
+                      {proxima ? `Comp. ${obterCompetencia(proxima) || "-"}` : ""}
+                    </span>
+                  </div>
+                  {proxima && (
+                    <p className="text-[11px] font-mono text-zinc-300">
+                      Vencimento: {obterDataVencimento(proxima) ? formatarDataBR(obterDataVencimento(proxima)) : "-"} ·{" "}
+                      <strong className="text-amber-400">R$ {obterValorPrevisto(proxima).toFixed(2)}</strong>
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+
+          {/* Mensagens Recebidas */}
+          <div className="col-span-1 md:col-span-2 bg-zinc-950 border border-zinc-900 p-5 rounded-3xl text-left space-y-3" id="student-mensagens-recebidas">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <MessageSquare className="w-4 h-4 text-sky-400" />
+                <h4 className="text-xs font-black uppercase text-zinc-200">Mensagens Recebidas</h4>
+              </div>
+              <span className="text-[10px] font-mono text-zinc-500">
+                {(defaultStudent?.mensagensEnviadas || []).length} registro(s)
+              </span>
+            </div>
+
+            {(!defaultStudent?.mensagensEnviadas || defaultStudent.mensagensEnviadas.length === 0) ? (
+              <p className="text-xs text-zinc-500 font-mono py-2">
+                Você ainda não recebeu avisos individuais da academia.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-56 overflow-y-auto pr-0.5">
+                {[...(defaultStudent.mensagensEnviadas || [])]
+                  .sort((a, b) => (b.enviadoEm || "").localeCompare(a.enviadoEm || ""))
+                  .map((msg) => (
+                    <div
+                      key={msg.id}
+                      className="p-3 rounded-2xl bg-black/50 border border-zinc-900 space-y-1 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="font-bold text-sky-300 truncate">{msg.titulo || "Aviso da Academia"}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[9px] font-mono text-zinc-400 shrink-0">
+                            {msg.canal === "WHATSAPP" ? "WhatsApp" : "Portal"}
+                          </span>
+                        </div>
+                        <span className="text-[10px] font-mono text-zinc-500 shrink-0">
+                          {msg.enviadoEm ? formatarDataBR(msg.enviadoEm.slice(0, 10)) : ""}
+                        </span>
+                      </div>
+                      <p className="text-zinc-300 leading-relaxed whitespace-pre-line">{msg.mensagem}</p>
+                    </div>
+                  ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -707,6 +1662,135 @@ export function Dashboard({
           {config.avisoMural || "Treino tradicional às segundas e quartas na academia."}
         </p>
       </div>
+
+      {/* MODAL RÁPIDO DA TURMA / AULA DE HOJE (SEM SAIR DO DASHBOARD) */}
+      {turmaModalHoje && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-zinc-950 border border-zinc-800 rounded-2xl max-w-lg w-full max-h-[85vh] overflow-hidden flex flex-col text-left shadow-2xl animate-fadeIn">
+            <div className="p-4 border-b border-zinc-900 bg-[#121212] flex items-center justify-between gap-3">
+              <div>
+                <span className="text-[9px] font-mono uppercase tracking-wider text-amber-400 font-bold">
+                  Turma / Aula de Hoje ({formatarDataBR(hojeIso)})
+                </span>
+                <h4 className="text-sm font-black text-white uppercase">
+                  {extrairModalidadeLimpa(turmaModalHoje)} · {turmaModalHoje.horario}
+                </h4>
+                <p className="text-[10px] text-zinc-400 font-mono">
+                  {turmaModalHoje.nomeEstilo} · Instrutor: {turmaModalHoje.instrutorNome || "Professor"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTurmaModalHoje(null)}
+                className="p-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-zinc-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 overflow-y-auto space-y-3 flex-1">
+              {(() => {
+                const registrosHojeAula = alunos
+                  .map((al) => {
+                    const reg = buscarPresencaNaAula(al.id, hojeIso, turmaModalHoje, presencas);
+                    return reg ? { aluno: al, reg } : null;
+                  })
+                  .filter(Boolean) as { aluno: Aluno; reg: Presenca }[];
+
+                const confirmados = registrosHojeAula.filter((r) => isPresencaValidaRealizada(r.reg.status));
+                const pendentes = registrosHojeAula.filter((r) => isPresencaPendente(r.reg.status));
+
+                return (
+                  <>
+                    <div className="grid grid-cols-2 gap-2.5 text-center font-mono">
+                      <div className="bg-emerald-950/20 border border-emerald-900/50 rounded-xl p-2.5">
+                        <span className="text-[9px] uppercase text-zinc-400 block">Confirmados hoje</span>
+                        <span className="text-lg font-black text-emerald-400">{confirmados.length}</span>
+                      </div>
+                      <div className="bg-amber-950/20 border border-amber-900/50 rounded-xl p-2.5">
+                        <span className="text-[9px] uppercase text-zinc-400 block">Pendentes na aula</span>
+                        <span className="text-lg font-black text-amber-400">{pendentes.length}</span>
+                      </div>
+                    </div>
+
+                    {registrosHojeAula.length === 0 ? (
+                      <p className="text-xs text-zinc-500 font-mono text-center py-6">
+                        Ainda não há presenças registradas nesta aula hoje.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {registrosHojeAula.map(({ aluno, reg }) => {
+                          const pendente = isPresencaPendente(reg.status);
+                          const presente = isPresencaValidaRealizada(reg.status);
+                          return (
+                            <div
+                              key={reg.id}
+                              className="p-2.5 rounded-xl bg-black/50 border border-zinc-900 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <p className="font-bold text-white truncate">{aluno.nome}</p>
+                                <p className="text-[10px] font-mono text-zinc-400">
+                                  {presente ? "Presença confirmada" : pendente ? "Check-in pendente" : reg.status}
+                                </p>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {onAbrirFichaAluno && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTurmaModalHoje(null);
+                                      onAbrirFichaAluno(aluno);
+                                    }}
+                                    className="px-2 py-1 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-[10px] text-zinc-200 cursor-pointer"
+                                  >
+                                    Ficha
+                                  </button>
+                                )}
+                                {pendente && onAprovarPresenca && (
+                                  <button
+                                    type="button"
+                                    disabled={approvingId === reg.id}
+                                    onClick={() => handleQuickApprovePresenca(reg.id, aluno.nome)}
+                                    className="px-2.5 py-1 rounded-lg bg-emerald-800 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                                  >
+                                    {approvingId === reg.id ? "..." : "Aprovar"}
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+
+            <div className="p-3.5 border-t border-zinc-900 bg-[#121212] flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setTurmaModalHoje(null)}
+                className="px-3 py-2 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 text-xs font-bold cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const tId = turmaModalHoje.id;
+                  setTurmaModalHoje(null);
+                  if (onIrParaAulas) onIrParaAulas(tId);
+                  else setActiveBottomTab("aulas");
+                }}
+                className="px-3.5 py-2 rounded-xl bg-red-800 hover:bg-red-700 text-white text-xs font-black uppercase tracking-wider cursor-pointer"
+              >
+                Abrir Chamada Completa
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
     </div>
   );

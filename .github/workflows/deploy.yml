@@ -1,9 +1,9 @@
-# Workflow para publicar o aplicativo React/Vite automaticamente no GitHub Pages
-name: Deploy to GitHub Pages
+# DESATIVADO: A publicação oficial do app foi unificada exclusivamente no Firebase Hosting
+# (.github/workflows/firebase-hosting.yml -> projeto garra-de-aguia-pg).
+# Este arquivo é mantido apenas para registro, sem disparo automático em push.
+name: Deploy to GitHub Pages (Desativado)
 
 on:
-  push:
-    branches: [ "main", "master" ]
   workflow_dispatch:
 
 # Permissões necessárias para publicar no GitHub Pages
@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: false
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

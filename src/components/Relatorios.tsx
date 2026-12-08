@@ -42,6 +42,7 @@ interface RelatoriosProps {
   alunoModalidades?: AlunoModalidade[];
   exames?: Exame[];
   initialReport?: string | null;
+  onAbrirFichaAluno?: (aluno: Aluno) => void;
 }
 
 export function Relatorios({ 
@@ -56,7 +57,8 @@ export function Relatorios({
   activeRole = "ALUNO",
   alunoModalidades = [],
   exames = [],
-  initialReport = null
+  initialReport = null,
+  onAbrirFichaAluno
 }: RelatoriosProps) {
   const [activeReport, setActiveReport] = useState<string | null>(initialReport);
 
@@ -213,10 +215,22 @@ export function Relatorios({
                 {pagamentos.filter(p => !isMensalidadePaga(p) && !isMensalidadeIsenta(p)).map(p => {
                   const sit = classificarSituacaoMensalidade(p, hojeSp);
                   const venc = obterDataVencimento(p);
+                  const alunoRel = alunos.find(a => a.id === p.alunoId);
                   return (
                     <div key={p.id} className="p-2.5 bg-[#141414] border border-zinc-900 rounded-xl flex items-center justify-between text-[11px] gap-2">
                       <div className="min-w-0">
-                        <span className="text-white font-semibold truncate block max-w-[165px]">{p.alunoNome}</span>
+                        {alunoRel && onAbrirFichaAluno ? (
+                          <button
+                            type="button"
+                            onClick={() => onAbrirFichaAluno(alunoRel)}
+                            title="Abrir Ficha 360 do aluno"
+                            className="text-white hover:text-amber-400 hover:underline font-semibold truncate block max-w-[165px] text-left cursor-pointer"
+                          >
+                            {p.alunoNome || alunoRel.nome}
+                          </button>
+                        ) : (
+                          <span className="text-white font-semibold truncate block max-w-[165px]">{p.alunoNome}</span>
+                        )}
                         <span className="text-[9.5px] font-mono text-zinc-500">
                           {obterCompetencia(p) || "-"} • Venc: {venc ? formatarDataBR(venc) : "-"} ({sit.label})
                         </span>

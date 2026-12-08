@@ -1,7 +1,8 @@
 import React, { useState } from "react";
 import { Aluno, Turma, Presenca, Pagamento } from "../types";
-import { Award, CheckCircle, Copy, CreditCard, Calendar, FileText, Footprints, Sparkles, Smartphone, Plus, Clock, HelpCircle, XCircle } from "lucide-react";
+import { Award, CheckCircle, Copy, CreditCard, Calendar, FileText, Footprints, Sparkles, Smartphone, Plus, Clock, HelpCircle, XCircle, MessageSquare } from "lucide-react";
 import {
+  CHAVE_PIX_PADRAO_ACADEMIA,
   classificarSituacaoMensalidade,
   formatarDataBR,
   getDataHojeSaoPaulo,
@@ -18,9 +19,10 @@ interface StudentPanelProps {
   presencas: Presenca[];
   pagamentos: Pagamento[];
   onSolicitarPresenca: (turmaId: string, data: string) => void;
+  chavePix?: string;
 }
 
-export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSolicitarPresenca }: StudentPanelProps) {
+export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSolicitarPresenca, chavePix }: StudentPanelProps) {
   const [copiedPix, setCopiedPix] = useState(false);
   const [selectedDate, setSelectedDate] = useState(getDataHojeSaoPaulo());
   const [requestStatusMsg, setRequestStatusMsg] = useState("");
@@ -37,7 +39,7 @@ export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSo
 
   const myPayments = pagamentos.filter(p => p.alunoId === aluno.id);
 
-  const mockPixKey = "00020126580014br.gov.pix0136e4f3de52-8c11-4775-8025-a7b21fe88fcf5204000053039865406180.005802BR5925GestaoKungFuAcademy6009SaoPaulo62070503***6304D1A0";
+  const mockPixKey = String(chavePix || "").trim() || CHAVE_PIX_PADRAO_ACADEMIA;
 
   const handleCopyPix = () => {
     navigator.clipboard.writeText(mockPixKey);
@@ -177,6 +179,41 @@ export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSo
           <span className="shrink-0 text-[10px] bg-red-950 text-red-450 border border-red-900/45 font-mono font-bold px-2.5 py-1 rounded-xl">
             {completudeInfo.percent}% Preenchido
           </span>
+        </div>
+      )}
+
+      {/* Avisos Individuais enviados pela Academia (reutilizando alunos.mensagensEnviadas) */}
+      {Array.isArray(aluno.mensagensEnviadas) && aluno.mensagensEnviadas.length > 0 && (
+        <div className="p-4 bg-sky-950/20 border border-sky-900/50 rounded-2xl space-y-2.5 text-left shadow-lg">
+          <div className="flex items-center justify-between gap-2">
+            <h4 className="text-xs font-black text-sky-400 uppercase tracking-wider font-mono flex items-center gap-1.5">
+              <MessageSquare className="w-3.5 h-3.5" />
+              Avisos da Academia para Você ({aluno.mensagensEnviadas.length})
+            </h4>
+          </div>
+          <div className="space-y-2 max-h-40 overflow-y-auto pr-1">
+            {[...aluno.mensagensEnviadas]
+              .sort((a, b) => (b.enviadoEm || "").localeCompare(a.enviadoEm || ""))
+              .slice(0, 5)
+              .map((m) => (
+                <div key={m.id} className="bg-zinc-950/90 border border-zinc-800 rounded-xl p-2.5 text-xs font-mono space-y-0.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      {m.tipo === "LEMBRETE_VENCIMENTO" && (
+                        <span className="px-1.5 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800 text-[8.5px] font-black uppercase">
+                          Lembrete Vencimento
+                        </span>
+                      )}
+                      <strong className="text-white">{m.titulo}</strong>
+                    </div>
+                    <span className="text-[9.5px] text-zinc-500">
+                      {m.enviadoEm ? new Date(m.enviadoEm).toLocaleDateString("pt-BR") : ""}
+                    </span>
+                  </div>
+                  <p className="text-zinc-300 text-[11px] font-sans whitespace-pre-wrap">{m.mensagem}</p>
+                </div>
+              ))}
+          </div>
         </div>
       )}
 

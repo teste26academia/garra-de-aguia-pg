@@ -11,6 +11,18 @@ export enum UserRole {
 
 
 
+export interface MensagemAluno {
+  id: string;
+  titulo: string;
+  mensagem: string;
+  canal: "AVISO_PORTAL" | "WHATSAPP";
+  enviadoEm: string; // ISO
+  enviadoPor: string;
+  tipo?: "LEMBRETE_VENCIMENTO" | "COBRANCA_VENCIDA" | "AVISO_GERAL";
+  mensalidadeId?: string;
+  competencia?: string;
+}
+
 export interface Aluno {
   id: string;
   userId: string; // ID link from users collection
@@ -42,6 +54,7 @@ export interface Aluno {
   descontoFamiliaTipo?: "percentual" | "fixo" | "nenhum";
   descontoFamiliaValor?: number;
   diaVencimento?: number;
+  mensagensEnviadas?: MensagemAluno[];
 }
 
 export interface Turma {
@@ -131,6 +144,7 @@ export interface GlobalConfigs {
   contatoSuporte: string;
   enderecoAcademia: string;
   diaVencimentoPadrao?: number;
+  chavePix?: string;
 }
 
 export interface HistoricoGraduacao {
@@ -175,6 +189,17 @@ export interface Pagamento {
   alunoNome?: string;
   dataVencimento?: string; // YYYY-MM-DD (espelho de vencimento)
   metodo?: string;
+
+  // Rastreamento financeiro e conciliação Pix
+  pixReferencia?: string;
+  pixComprovante?: string;
+  pixConciliadoEm?: string;
+  pixConciliadoPor?: string;
+  lembrete3DiasEnviadoEm?: string;
+  lembrete3DiasPor?: string;
+  cobrancaEnviadaEm?: string;
+  cobrancaEnviadaPor?: string;
+  cobrancaCanal?: string;
 }
 
 export interface UserProfile {

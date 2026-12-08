@@ -1,0 +1,42 @@
+# Workflow oficial para publicar a pasta dist (Vite) exclusivamente no Firebase Hosting (projeto garra-de-aguia-pg)
+# O deploy do GitHub Pages (.github/workflows/deploy.yml) foi desativado.
+name: Deploy to Firebase Hosting
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "firebase-hosting"
+  cancel-in-progress: false
+
+jobs:
+  build_and_deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout o código
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: Instalar dependências
+        run: npm ci || npm install
+
+      - name: Compilar o projeto (npm run build)
+        run: npm run build
+
+      - name: Publicar no Firebase Hosting (pasta dist)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: ${{ secrets.GITHUB_TOKEN }}
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_GARRA_DE_AGUIA_PG }}
+          channelId: live
+          projectId: garra-de-aguia-pg
