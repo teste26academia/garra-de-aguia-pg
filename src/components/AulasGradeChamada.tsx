@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { ChamadaRapida, ChamadaRapidaBatchPayload } from "./ChamadaRapida";
 import { Aluno, Presenca, Turma } from "../types";
+import { ordenarPorNomeAluno } from "../utils/papelAcesso";
 import {
   DIAS_GRADE_ORDENADOS,
   DiaGradeKey,
@@ -154,6 +155,7 @@ export function AulasGradeChamada({
   const [chamadaIniciada, setChamadaIniciada] = useState<boolean>(true);
   const [searchAluno, setSearchAluno] = useState<string>("");
   const [filtroChamada, setFiltroChamada] = useState<"TODOS" | "PENDENTES" | "PRESENTES" | "EXCEDENTES">("TODOS");
+  const [ordemGrade, setOrdemGrade] = useState<"AZ" | "ZA">("AZ");
   const [savingStudentId, setSavingStudentId] = useState<string | null>(null);
   const [alertaFeedback, setAlertaFeedback] = useState<{
     tipo: "success" | "warning" | "error";
@@ -279,7 +281,7 @@ export function AulasGradeChamada({
   // Linhas filtradas por busca e filtro de situação
   const linhasFiltradas = useMemo(() => {
     const termo = searchAluno.trim().toLowerCase();
-    return linhasChamada.filter((item) => {
+    const filtradas = linhasChamada.filter((item) => {
       if (termo && !(item.aluno.nome || "").toLowerCase().includes(termo)) {
         return false;
       }
@@ -294,7 +296,8 @@ export function AulasGradeChamada({
       }
       return true;
     });
-  }, [linhasChamada, searchAluno, filtroChamada]);
+    return ordenarPorNomeAluno(filtradas, (item: { aluno: Aluno }) => item.aluno.nome, ordemGrade);
+  }, [linhasChamada, searchAluno, filtroChamada, ordemGrade]);
 
   // Registro rápido de presença com proteção contra duplicidade e alerta não-bloqueante de excedente
   const handleMarcarPresenca = async (
@@ -855,28 +858,47 @@ export function AulasGradeChamada({
                   />
                 </div>
 
-                <div className="flex items-center gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-xl text-[11px] font-semibold overflow-x-auto">
-                  {(
-                    [
-                      { id: "TODOS", label: "Todos" },
-                      { id: "PENDENTES", label: "Pendentes" },
-                      { id: "PRESENTES", label: "Presentes" },
-                      { id: "EXCEDENTES", label: `Excedentes (${indicadores.excedentesCount})` },
-                    ] as const
-                  ).map((f) => (
+                <div className="flex items-center gap-2 overflow-x-auto">
+                  <div className="flex items-center gap-1 p-1 bg-zinc-900 border border-zinc-800 rounded-xl text-[11px] font-semibold overflow-x-auto">
+                    {(
+                      [
+                        { id: "TODOS", label: "Todos" },
+                        { id: "PENDENTES", label: "Pendentes" },
+                        { id: "PRESENTES", label: "Presentes" },
+                        { id: "EXCEDENTES", label: `Excedentes (${indicadores.excedentesCount})` },
+                      ] as const
+                    ).map((f) => (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setFiltroChamada(f.id)}
+                        className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          filtroChamada === f.id
+                            ? "bg-red-800 text-white"
+                            : "text-zinc-400 hover:text-white"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-xl p-1 text-[11px] font-semibold shrink-0">
+                    <span className="text-zinc-400 px-1 font-mono text-[10px]">Ordem:</span>
                     <button
-                      key={f.id}
                       type="button"
-                      onClick={() => setFiltroChamada(f.id)}
-                      className={`px-2.5 py-1 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        filtroChamada === f.id
-                          ? "bg-red-800 text-white"
-                          : "text-zinc-400 hover:text-white"
-                      }`}
+                      onClick={() => setOrdemGrade("AZ")}
+                      className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${ordemGrade === "AZ" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
                     >
-                      {f.label}
+                      A–Z
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setOrdemGrade("ZA")}
+                      className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${ordemGrade === "ZA" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                    >
+                      Z–A
+                    </button>
+                  </div>
                 </div>
               </div>
 

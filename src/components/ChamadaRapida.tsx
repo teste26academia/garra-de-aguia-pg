@@ -21,6 +21,7 @@ import {
   isPresencaPendente,
   isPresencaValidaRealizada,
 } from "../utils/frequenciaSemanal";
+import { ordenarPorNomeAluno } from "../utils/papelAcesso";
 
 export interface ChamadaRapidaItemPayload {
   aluno: Aluno;
@@ -71,6 +72,7 @@ export function ChamadaRapida({
   );
   const [mostrarTodosAtivos, setMostrarTodosAtivos] = useState<boolean>(false);
   const [busca, setBusca] = useState<string>("");
+  const [ordemChamada, setOrdemChamada] = useState<"AZ" | "ZA">("AZ");
   const [marcacoes, setMarcacoes] = useState<Record<string, "Presente" | "Faltou">>({});
   const [savingBatch, setSavingBatch] = useState<boolean>(false);
   const [feedback, setFeedback] = useState<{
@@ -144,9 +146,9 @@ export function ChamadaRapida({
 
   const listaFiltrada = useMemo(() => {
     const q = busca.trim().toLowerCase();
-    if (!q) return listaBase;
-    return listaBase.filter((a) => (a.nome || "").toLowerCase().includes(q));
-  }, [listaBase, busca]);
+    const filtrados = q ? listaBase.filter((a) => (a.nome || "").toLowerCase().includes(q)) : listaBase;
+    return ordenarPorNomeAluno<Aluno>(filtrados, (a: Aluno) => a.nome, ordemChamada);
+  }, [listaBase, busca, ordemChamada]);
 
   const toggleStatusAluno = (alunoId: string, status: "Presente" | "Faltou") => {
     setMarcacoes((prev) => {
@@ -370,6 +372,23 @@ export function ChamadaRapida({
                   placeholder="Filtrar aluno..."
                   className="w-full min-h-[38px] bg-zinc-900 border border-zinc-800 rounded-lg pl-9 pr-3 py-1.5 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-500"
                 />
+              </div>
+              <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-lg p-1 text-[10px] font-mono font-bold shrink-0">
+                <span className="text-zinc-400 px-1">Ordem:</span>
+                <button
+                  type="button"
+                  onClick={() => setOrdemChamada("AZ")}
+                  className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${ordemChamada === "AZ" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                >
+                  A–Z
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setOrdemChamada("ZA")}
+                  className={`px-2 py-1 rounded-md transition-colors cursor-pointer ${ordemChamada === "ZA" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                >
+                  Z–A
+                </button>
               </div>
               <button
                 type="button"

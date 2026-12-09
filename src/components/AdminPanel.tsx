@@ -29,6 +29,7 @@ import {
   prepararBaixaPagamento,
   prepararMensalidadeParaSalvar,
 } from "../utils/financeiroMensalidades";
+import { ordenarPorNomeAluno } from "../utils/papelAcesso";
 
 export interface ConciliarPixPayload {
   pagamento?: Pagamento;
@@ -117,6 +118,7 @@ export default function AdminPanel({
   const [activeTab, setActiveTab] = useState<"alunos" | "configuracoes" | "diagnostico" | "instrutores" | "financeiro" | "produtos" | "familias" | "backup">(initialTab || "diagnostico");
   const [searchTerm, setSearchTerm] = useState("");
   const [filterStatusAdmin, setFilterStatusAdmin] = useState<"ATIVOS" | "INATIVOS" | "PENDENTES" | "TODOS">("ATIVOS");
+  const [ordemAlunosAdmin, setOrdemAlunosAdmin] = useState<"AZ" | "ZA">("AZ");
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingAlunoId, setEditingAlunoId] = useState<string | null>(null);
 
@@ -173,6 +175,7 @@ export default function AdminPanel({
   const [isGeneratingBulk, setIsGeneratingBulk] = useState(false);
   const [searchTermFinanceiro, setSearchTermFinanceiro] = useState(initialSearchFinanceiro || "");
   const [filtroSituacaoFinanceiro, setFiltroSituacaoFinanceiro] = useState<"TODAS" | "PENDENTES" | "VENCIDAS" | "PAGAS">(initialFiltroFinanceiro || "TODAS");
+  const [ordemMensalidades, setOrdemMensalidades] = useState<"AZ" | "ZA">("AZ");
 
   // MÓDULO 2 & 3: PRODUTOS & VENDAS STATES
   const [showProdForm, setShowProdForm] = useState(false);
@@ -300,7 +303,7 @@ export default function AdminPanel({
     else setMensalidade(220);
   };
 
-  const filteredAlunos = alunos.filter(a =>
+  const rawFilteredAlunos = alunos.filter(a =>
     (a.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
     (a.email || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
     (a.cpf || "").includes(searchTerm || "")
@@ -311,6 +314,8 @@ export default function AdminPanel({
     if (filterStatusAdmin === "PENDENTES") return norm === "PENDENTE";
     return true; // TODOS
   });
+
+  const filteredAlunos = ordenarPorNomeAluno<Aluno>(rawFilteredAlunos, a => a.nome, ordemAlunosAdmin);
 
   const handleResetForm = () => {
     setNome("");
@@ -641,43 +646,63 @@ export default function AdminPanel({
                 />
               </div>
 
-              {/* Filtros rápidos de alunos no AdminPanel */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-1.5 pb-1">
-                {(["ATIVOS", "INATIVOS", "PENDENTES", "TODOS"] as const).map((fs) => {
-                  const isSel = filterStatusAdmin === fs;
-                  // Contagem correspondente ao admin
-                  const count = alunos.filter((a) => {
-                    const norm = (a.status || "").toUpperCase().trim();
-                    if (fs === "ATIVOS") return norm === "ATIVO" || norm === "" || !a.status;
-                    if (fs === "INATIVOS") return norm === "INATIVO";
-                    if (fs === "PENDENTES") return norm === "PENDENTE";
-                    return true;
-                  }).filter(a =>
-                    (a.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
-                    (a.email || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
-                    (a.cpf || "").includes(searchTerm || "")
-                  ).length;
+              {/* Filtros rápidos de alunos no AdminPanel & Ordenação */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-1.5 pb-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(["ATIVOS", "INATIVOS", "PENDENTES", "TODOS"] as const).map((fs) => {
+                    const isSel = filterStatusAdmin === fs;
+                    // Contagem correspondente ao admin
+                    const count = alunos.filter((a) => {
+                      const norm = (a.status || "").toUpperCase().trim();
+                      if (fs === "ATIVOS") return norm === "ATIVO" || norm === "" || !a.status;
+                      if (fs === "INATIVOS") return norm === "INATIVO";
+                      if (fs === "PENDENTES") return norm === "PENDENTE";
+                      return true;
+                    }).filter(a =>
+                      (a.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
+                      (a.email || "").toLowerCase().includes((searchTerm || "").toLowerCase()) ||
+                      (a.cpf || "").includes(searchTerm || "")
+                    ).length;
 
-                  return (
-                    <button
-                      key={fs}
-                      type="button"
-                      onClick={() => setFilterStatusAdmin(fs)}
-                      className={`px-3 py-1.5 rounded-lg border text-[10px] font-mono font-bold transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
-                        isSel
-                          ? "bg-amber-950/40 text-amber-500 border-amber-800 shadow-sm"
-                          : "bg-zinc-950 text-zinc-500 border-zinc-900 hover:text-zinc-400"
-                      }`}
-                    >
-                      <span>{fs}</span>
-                      <span className={`px-1.5 py-0.2 rounded text-[8.5px] font-sans ${
-                        isSel ? "bg-amber-900/60 text-amber-300" : "bg-zinc-900 text-zinc-650"
-                      }`}>
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
+                    return (
+                      <button
+                        key={fs}
+                        type="button"
+                        onClick={() => setFilterStatusAdmin(fs)}
+                        className={`px-3 py-1.5 rounded-lg border text-[10px] font-mono font-bold transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
+                          isSel
+                            ? "bg-amber-950/40 text-amber-500 border-amber-800 shadow-sm"
+                            : "bg-zinc-950 text-zinc-500 border-zinc-900 hover:text-zinc-400"
+                        }`}
+                      >
+                        <span>{fs}</span>
+                        <span className={`px-1.5 py-0.2 rounded text-[8.5px] font-sans ${
+                          isSel ? "bg-amber-900/60 text-amber-300" : "bg-zinc-900 text-zinc-650"
+                        }`}>
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1 bg-zinc-950 border border-zinc-800 rounded-lg p-1 text-[10px] font-mono font-bold shrink-0">
+                  <span className="text-zinc-500 px-1">Ordem:</span>
+                  <button
+                    type="button"
+                    onClick={() => setOrdemAlunosAdmin("AZ")}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${ordemAlunosAdmin === "AZ" ? "bg-amber-600 text-black font-black" : "text-zinc-400 hover:text-white"}`}
+                  >
+                    A–Z
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrdemAlunosAdmin("ZA")}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${ordemAlunosAdmin === "ZA" ? "bg-amber-600 text-black font-black" : "text-zinc-400 hover:text-white"}`}
+                  >
+                    Z–A
+                  </button>
+                </div>
               </div>
 
               {/* Expanded Add Form Panel */}
@@ -2733,7 +2758,7 @@ export default function AdminPanel({
 
           {/* List of billings */}
           <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row gap-2 bg-zinc-900/30 p-2.5 rounded-xl border border-zinc-800">
+            <div className="flex flex-col sm:flex-row gap-2 bg-zinc-900/30 p-2.5 rounded-xl border border-zinc-800 items-center justify-between">
               <input
                 type="text"
                 placeholder="🔍 Filtrar por aluno ou competência (ex: 01/2027)..."
@@ -2741,21 +2766,40 @@ export default function AdminPanel({
                 onChange={(e) => setSearchTermFinanceiro(e.target.value)}
                 className="w-full bg-zinc-950 border border-zinc-800 p-2 rounded-lg text-white font-mono text-[11px]"
               />
-              <div className="flex gap-1.5 shrink-0">
-                {(["TODAS", "PENDENTES", "VENCIDAS", "PAGAS"] as const).map(f => (
+              <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                <div className="flex gap-1.5">
+                  {(["TODAS", "PENDENTES", "VENCIDAS", "PAGAS"] as const).map(f => (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={() => setFiltroSituacaoFinanceiro(f)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[10px] font-mono font-bold cursor-pointer border ${
+                        filtroSituacaoFinanceiro === f
+                          ? "bg-red-850 border-red-700 text-white"
+                          : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white"
+                      }`}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex items-center gap-1 bg-zinc-950 border border-zinc-800 rounded-xl p-1 text-[10px] font-mono font-bold">
+                  <span className="text-zinc-500 px-1">Ordem:</span>
                   <button
-                    key={f}
                     type="button"
-                    onClick={() => setFiltroSituacaoFinanceiro(f)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[10px] font-mono font-bold cursor-pointer border ${
-                      filtroSituacaoFinanceiro === f
-                        ? "bg-red-850 border-red-700 text-white"
-                        : "bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-white"
-                    }`}
+                    onClick={() => setOrdemMensalidades("AZ")}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${ordemMensalidades === "AZ" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
                   >
-                    {f}
+                    A–Z
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() => setOrdemMensalidades("ZA")}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${ordemMensalidades === "ZA" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                  >
+                    Z–A
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -2803,7 +2847,12 @@ export default function AdminPanel({
                         if (filtroSituacaoFinanceiro === "VENCIDAS") return info.isVencida;
                         return info.isPendente;
                       })
-                      .sort((a, b) => obterDataVencimento(b).localeCompare(obterDataVencimento(a)));
+                      .sort((a, b) => {
+                        const nomeA = (a.alunoNome || alunos.find(al => al.id === a.alunoId)?.nome || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                        const nomeB = (b.alunoNome || alunos.find(al => al.id === b.alunoId)?.nome || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                        const comp = nomeA.localeCompare(nomeB, "pt-BR");
+                        return ordemMensalidades === "ZA" ? -comp : comp;
+                      });
 
                     if (filtrados.length === 0) {
                       return (

@@ -24,6 +24,7 @@ import StudentPanel from "./StudentPanel";
 import { ChamadaRapida, ChamadaRapidaBatchPayload } from "./ChamadaRapida";
 import { Aluno, Turma, Presenca, Pagamento, HistoricoCorrecaoPresenca } from "../types";
 import { getDataHojeSaoPaulo, isPresencaPendente } from "../utils/frequenciaSemanal";
+import { ordenarPorNomeAluno } from "../utils/papelAcesso";
 
 interface PresencasProps {
   activeRole: string;
@@ -211,6 +212,7 @@ export function Presencas({
     }
   }, [activeRole]);
   const [mesFiltro, setMesFiltro] = useState<string>(mesAtualSp);
+  const [ordemPresencas, setOrdemPresencas] = useState<"AZ" | "ZA">("AZ");
   const [selectedPendingIds, setSelectedPendingIds] = useState<string[]>([]);
   const [processingBatch, setProcessingBatch] = useState<boolean>(false);
   const [showBancaLegacy, setShowBancaLegacy] = useState<boolean>(false);
@@ -502,19 +504,26 @@ export function Presencas({
                         !(p.data || "").startsWith(mesFiltro)
                     ).length;
 
-              const listaOrdenada = [...presencasDoMesBase]
+              const filtradosPres = [...presencasDoMesBase]
                 .filter((p) => {
                   if (presenceFilter === "PENDING") return isPresencaPendente(p.status);
                   if (presenceFilter === "APPROVED") return p.status === "APPROVED" || p.status === "Presente";
                   return p.status === "REJECTED" || p.status === "Faltou";
-                })
-                .sort((a, b) => {
-                  const cmpData = (b.data || "").localeCompare(a.data || "");
-                  if (cmpData !== 0) return cmpData;
-                  return (b.createdAt || b.aprovadoEm || b.id || "").localeCompare(
-                    a.createdAt || a.aprovadoEm || a.id || ""
-                  );
                 });
+
+              const listaOrdenada = [...filtradosPres].sort((a, b) => {
+                const nomeA = (a.alunoNome || alunos.find(al => al.id === a.alunoId)?.nome || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                const nomeB = (b.alunoNome || alunos.find(al => al.id === b.alunoId)?.nome || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+                const cmpNome = nomeA.localeCompare(nomeB, "pt-BR");
+                if (cmpNome !== 0) {
+                  return ordemPresencas === "ZA" ? -cmpNome : cmpNome;
+                }
+                const cmpData = (b.data || "").localeCompare(a.data || "");
+                if (cmpData !== 0) return cmpData;
+                return (b.createdAt || b.aprovadoEm || b.id || "").localeCompare(
+                  a.createdAt || a.aprovadoEm || a.id || ""
+                );
+              });
 
               const idsPendentesVisiveis = listaOrdenada
                 .filter((p) => isPresencaPendente(p.status))
@@ -576,6 +585,23 @@ export function Presencas({
                         >
                           Todos
                         </button>
+                        <div className="flex items-center gap-1 bg-zinc-900 border border-zinc-800 rounded-xl p-1 text-[10px] font-mono font-bold">
+                          <span className="text-zinc-400 px-1">Ordem:</span>
+                          <button
+                            type="button"
+                            onClick={() => setOrdemPresencas("AZ")}
+                            className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${ordemPresencas === "AZ" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                          >
+                            A–Z
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setOrdemPresencas("ZA")}
+                            className={`px-2 py-1 rounded-lg transition-colors cursor-pointer ${ordemPresencas === "ZA" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                          >
+                            Z–A
+                          </button>
+                        </div>
                       </div>
                     </div>
 

@@ -53,6 +53,7 @@ import {
   obterTurmasDeHoje,
   obterTurmasDoInstrutor,
   resolverPapelDoPerfil,
+  ordenarPorNomeAluno,
 } from "./utils/papelAcesso";
 import { Relatorios } from "./components/Relatorios";
 import { Configuracoes } from "./components/Configuracoes";
@@ -209,6 +210,7 @@ export default function App() {
 
   // Aluno-specific state
   const [filterStatus, setFilterStatus] = useState<"ATIVOS" | "INATIVOS" | "PENDENTES" | "TODOS">("ATIVOS");
+  const [ordemAlunos, setOrdemAlunos] = useState<"AZ" | "ZA">("AZ");
   const [selectedCheckinDate, setSelectedCheckinDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [studentStatusMsg, setStudentStatusMsg] = useState<string>("");
   const [selectedFichaAluno, setSelectedFichaAluno] = useState<Aluno | null>(null);
@@ -257,6 +259,8 @@ export default function App() {
   const [authPassword, setAuthPassword] = useState<string>("");
   const [authNome, setAuthNome] = useState<string>("");
   const [submittingAuth, setSubmittingAuth] = useState<boolean>(false);
+  const [migrating, setMigrating] = useState<boolean>(false);
+  const [migrationStatus, setMigrationStatus] = useState<string | null>(null);
 
   // Authentication Submission Handler using Firebase Authentication and Firestore User Profiles
   const handleAuthSubmit = async (e: React.FormEvent) => {
@@ -759,8 +763,6 @@ export default function App() {
   };
 
   // Manual migration logic for legacy students (admin trigger only)
-  const [migrating, setMigrating] = useState(false);
-  const [migrationStatus, setMigrationStatus] = useState<string | null>(null);
 
   const handleManualLegacyMigration = async () => {
     if (!isAdmin && userProfile?.role !== "INSTRUTOR") {
@@ -2604,6 +2606,21 @@ export default function App() {
     [alunos, turmasDoInstrutor]
   );
 
+  const alunosExibidosNaAba = effectiveRole === UserRole.INSTRUTOR ? alunosDasTurmasDoInstrutor : alunos;
+
+  const alunosFiltradosEOrdenados = useMemo(() => {
+    const filtrados = alunosExibidosNaAba
+      .filter((a: Aluno) => (a?.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase()))
+      .filter((a: Aluno) => {
+        const norm = (a.status || "").toUpperCase().trim();
+        if (filterStatus === "ATIVOS") return norm === "ATIVO" || norm === "" || !a.status;
+        if (filterStatus === "INATIVOS") return norm === "INATIVO";
+        if (filterStatus === "PENDENTES") return norm === "PENDENTE";
+        return true;
+      });
+    return ordenarPorNomeAluno<Aluno>(filtrados, (a: Aluno) => a.nome, ordemAlunos);
+  }, [alunosExibidosNaAba, searchTerm, filterStatus, ordemAlunos]);
+
   const presencasDoInstrutor = useMemo(
     () => obterPresencasDasTurmas(presencas, turmasDoInstrutor, alunosDasTurmasDoInstrutor),
     [presencas, turmasDoInstrutor, alunosDasTurmasDoInstrutor]
@@ -2975,7 +2992,6 @@ export default function App() {
 
   const defaultStudentTurma = defaultStudent ? turmas.find(t => t.id === defaultStudent.turmaId) : undefined;
 
-  const alunosExibidosNaAba = effectiveRole === UserRole.INSTRUTOR ? alunosDasTurmasDoInstrutor : alunos;
   const turmasExibidasNaAba = effectiveRole === UserRole.INSTRUTOR ? turmasDeHojeDoInstrutor : turmas;
   const presencasExibidasNaAba = effectiveRole === UserRole.INSTRUTOR ? presencasDoInstrutor : presencas;
 
@@ -3958,37 +3974,57 @@ export default function App() {
                 <Search className="w-4 h-4 text-zinc-600 absolute right-3.5 top-1/2 -translate-y-1/2" />
               </div>
 
-              {/* Filtros de Aluno por Status operacional */}
-              <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                {(["ATIVOS", "INATIVOS", "PENDENTES", "TODOS"] as const).map((fs) => {
-                  const isSel = filterStatus === fs;
-                  const count = alunosExibidosNaAba.filter((a) => {
-                    const norm = (a.status || "").toUpperCase().trim();
-                    if (fs === "ATIVOS") return norm === "ATIVO" || norm === "" || !a.status;
-                    if (fs === "INATIVOS") return norm === "INATIVO";
-                    if (fs === "PENDENTES") return norm === "PENDENTE";
-                    return true;
-                  }).filter(a => (a?.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase())).length;
+              {/* Filtros de Aluno por Status operacional & Ordenação */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-1">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(["ATIVOS", "INATIVOS", "PENDENTES", "TODOS"] as const).map((fs) => {
+                    const isSel = filterStatus === fs;
+                    const count = alunosExibidosNaAba.filter((a) => {
+                      const norm = (a.status || "").toUpperCase().trim();
+                      if (fs === "ATIVOS") return norm === "ATIVO" || norm === "" || !a.status;
+                      if (fs === "INATIVOS") return norm === "INATIVO";
+                      if (fs === "PENDENTES") return norm === "PENDENTE";
+                      return true;
+                    }).filter(a => (a?.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase())).length;
 
-                  return (
-                    <button
-                      key={fs}
-                      onClick={() => setFilterStatus(fs)}
-                      className={`px-3 py-1.5 rounded-xl border text-[10px] font-mono font-bold transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
-                        isSel
-                          ? "bg-red-950/40 text-red-500 border-red-900 shadow-sm animate-fadeIn"
-                          : "bg-zinc-950 text-zinc-500 border-zinc-900/60 hover:text-zinc-400"
-                      }`}
-                    >
-                      <span>{fs}</span>
-                      <span className={`px-1.5 py-0.2 rounded-md text-[8.5px] font-sans ${
-                        isSel ? "bg-red-900/60 text-red-300" : "bg-zinc-900 text-zinc-650"
-                      }`}>
-                        {count}
-                      </span>
-                    </button>
-                  );
-                })}
+                    return (
+                      <button
+                        key={fs}
+                        onClick={() => setFilterStatus(fs)}
+                        className={`px-3 py-1.5 rounded-xl border text-[10px] font-mono font-bold transition-all duration-150 flex items-center gap-1.5 cursor-pointer ${
+                          isSel
+                            ? "bg-red-950/40 text-red-500 border-red-900 shadow-sm animate-fadeIn"
+                            : "bg-zinc-950 text-zinc-500 border-zinc-900/60 hover:text-zinc-400"
+                        }`}
+                      >
+                        <span>{fs}</span>
+                        <span className={`px-1.5 py-0.2 rounded-md text-[8.5px] font-sans ${
+                          isSel ? "bg-red-900/60 text-red-300" : "bg-zinc-900 text-zinc-650"
+                        }`}>
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="flex items-center gap-1 bg-zinc-950 border border-zinc-900 rounded-xl p-1 text-[10px] font-mono font-bold shrink-0">
+                  <span className="text-zinc-500 px-1">Ordem:</span>
+                  <button
+                    type="button"
+                    onClick={() => setOrdemAlunos("AZ")}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${ordemAlunos === "AZ" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                  >
+                    A–Z
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setOrdemAlunos("ZA")}
+                    className={`px-2.5 py-1 rounded-lg transition-colors cursor-pointer ${ordemAlunos === "ZA" ? "bg-red-800 text-white" : "text-zinc-400 hover:text-white"}`}
+                  >
+                    Z–A
+                  </button>
+                </div>
               </div>
 
               {/* Add Aluno inline modal form */}
@@ -4034,157 +4070,140 @@ export default function App() {
 
               {/* Student list elements em Grade Bento Premium */}
               <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4" id="students-bento-grid">
-                {alunosExibidosNaAba
-                  .filter(a => (a?.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase()))
-                  .filter(a => {
-                    const norm = (a.status || "").toUpperCase().trim();
-                    if (filterStatus === "ATIVOS") return norm === "ATIVO" || norm === "" || !a.status;
-                    if (filterStatus === "INATIVOS") return norm === "INATIVO";
-                    if (filterStatus === "PENDENTES") return norm === "PENDENTE";
-                    return true;
-                  }).length === 0 ? (
+                {alunosFiltradosEOrdenados.length === 0 ? (
                   <p className="col-span-full text-center text-xs text-zinc-550 py-8 font-mono">
                     {effectiveRole === UserRole.INSTRUTOR
                       ? "Nenhum aluno encontrado nas suas turmas com esses filtros."
                       : "Nenhum aluno encontrado com esses filtros."}
                   </p>
                 ) : (
-                  alunosExibidosNaAba
-                    .filter(a => (a?.nome || "").toLowerCase().includes((searchTerm || "").toLowerCase()))
-                    .filter(a => {
-                      const norm = (a.status || "").toUpperCase().trim();
-                      if (filterStatus === "ATIVOS") return norm === "ATIVO" || norm === "" || !a.status;
-                      if (filterStatus === "INATIVOS") return norm === "INATIVO";
-                      if (filterStatus === "PENDENTES") return norm === "PENDENTE";
-                      return true;
-                    })
-                    .map(a => (
-                      <div 
-                        key={a.id}
-                        className="bg-zinc-950 border border-zinc-900 rounded-3xl p-5 text-left flex flex-col justify-between gap-4 hover:border-zinc-800 transition-all shadow-md group relative overflow-hidden"
-                      >
-                        {/* Indicador visual de faixa na rebarba lateral esquerda do cartão para luxo extra! */}
-                        <div className={`absolute left-0 top-0 bottom-0 w-1 ${
-                          (a.graduacao || "").toLowerCase().includes("preta") ? "bg-black" :
-                          (a.graduacao || "").toLowerCase().includes("vermelha") ? "bg-red-600" :
-                          (a.graduacao || "").toLowerCase().includes("amarela") ? "bg-yellow-500" :
-                          (a.graduacao || "").toLowerCase().includes("azul") ? "bg-blue-600" :
-                          (a.graduacao || "").toLowerCase().includes("verde") ? "bg-emerald-600" :
-                          (a.graduacao || "").toLowerCase().includes("marrom") ? "bg-amber-800" : "bg-zinc-400"
-                        }`} />
+                  alunosFiltradosEOrdenados.map(a => (
+                    <div 
+                      key={a.id}
+                      className="bg-zinc-950 border border-zinc-900 rounded-3xl p-5 text-left flex flex-col justify-between gap-4 hover:border-zinc-800 transition-all shadow-md group relative overflow-hidden"
+                    >
+                      {/* Indicador visual de faixa na rebarba lateral esquerda do cartão para luxo extra! */}
+                      <div className={`absolute left-0 top-0 bottom-0 w-1 ${
+                        (a.graduacao || "").toLowerCase().includes("preta") ? "bg-black" :
+                        (a.graduacao || "").toLowerCase().includes("vermelha") ? "bg-red-600" :
+                        (a.graduacao || "").toLowerCase().includes("amarela") ? "bg-yellow-500" :
+                        (a.graduacao || "").toLowerCase().includes("azul") ? "bg-blue-600" :
+                        (a.graduacao || "").toLowerCase().includes("verde") ? "bg-emerald-600" :
+                        (a.graduacao || "").toLowerCase().includes("marrom") ? "bg-amber-800" : "bg-zinc-400"
+                      }`} />
 
-                        <div className="flex items-start gap-3.5">
-                          {/* Avatar inteligente com cores baseadas na faixa (clique abre Ficha 360) */}
+                      <div className="flex items-start gap-3.5">
+                        {/* Avatar inteligente com cores baseadas na faixa (clique abre Ficha 360) */}
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFichaAluno(a)}
+                          title="Abrir Ficha 360 do aluno"
+                          className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xs font-black uppercase text-white shadow-inner bg-gradient-to-br from-zinc-900 to-black border-2 shrink-0 cursor-pointer ${
+                            (a.graduacao || "").toLowerCase().includes("preta") ? "border-red-650 text-amber-500" :
+                            (a.graduacao || "").toLowerCase().includes("vermelha") ? "border-red-650 text-red-500" :
+                            (a.graduacao || "").toLowerCase().includes("amarela") ? "border-yellow-500 text-yellow-400" :
+                            (a.graduacao || "").toLowerCase().includes("azul") ? "border-blue-500 text-blue-400" :
+                            (a.graduacao || "").toLowerCase().includes("verde") ? "border-emerald-500 text-emerald-400" :
+                            (a.graduacao || "").toLowerCase().includes("marrom") ? "border-amber-750 text-amber-600" : "border-zinc-700 text-zinc-300"
+                          }`}
+                        >
+                          {a.nome?.substring(0, 2)}
+                        </button>
+
+                        <div className="leading-tight text-left space-y-1.5 flex-1 min-w-0">
                           <button
                             type="button"
                             onClick={() => setSelectedFichaAluno(a)}
                             title="Abrir Ficha 360 do aluno"
-                            className={`w-11 h-11 rounded-2xl flex items-center justify-center text-xs font-black uppercase text-white shadow-inner bg-gradient-to-br from-zinc-900 to-black border-2 shrink-0 cursor-pointer ${
-                              (a.graduacao || "").toLowerCase().includes("preta") ? "border-red-650 text-amber-500" :
-                              (a.graduacao || "").toLowerCase().includes("vermelha") ? "border-red-650 text-red-500" :
-                              (a.graduacao || "").toLowerCase().includes("amarela") ? "border-yellow-500 text-yellow-400" :
-                              (a.graduacao || "").toLowerCase().includes("azul") ? "border-blue-500 text-blue-400" :
-                              (a.graduacao || "").toLowerCase().includes("verde") ? "border-emerald-500 text-emerald-400" :
-                              (a.graduacao || "").toLowerCase().includes("marrom") ? "border-amber-750 text-amber-600" : "border-zinc-700 text-zinc-300"
-                            }`}
+                            className="text-[12.5px] font-extrabold text-white uppercase tracking-wide group-hover:text-amber-500 hover:underline transition-colors leading-snug truncate block max-w-full text-left cursor-pointer"
                           >
-                            {a.nome?.substring(0, 2)}
+                            {a.nome}
                           </button>
-
-                          <div className="leading-tight text-left space-y-1.5 flex-1 min-w-0">
-                            <button
-                              type="button"
-                              onClick={() => setSelectedFichaAluno(a)}
-                              title="Abrir Ficha 360 do aluno"
-                              className="text-[12.5px] font-extrabold text-white uppercase tracking-wide group-hover:text-amber-500 hover:underline transition-colors leading-snug truncate block max-w-full text-left cursor-pointer"
-                            >
-                              {a.nome}
-                            </button>
-                            <div className="flex flex-wrap gap-1">
-                              <span className="inline-flex py-0.5 px-2 rounded-md bg-zinc-900 text-[8.5px] font-bold text-amber-400 border border-zinc-800 font-mono">
-                                🥋 {a.graduacao ? a.graduacao : "BRANCA"}
+                          <div className="flex flex-wrap gap-1">
+                            <span className="inline-flex py-0.5 px-2 rounded-md bg-zinc-900 text-[8.5px] font-bold text-amber-400 border border-zinc-800 font-mono">
+                              🥋 {a.graduacao ? a.graduacao : "BRANCA"}
+                            </span>
+                            {effectiveRole === UserRole.ADMIN && (
+                              <span className={`inline-flex px-2 py-0.5 rounded-md text-[8.5px] uppercase font-bold leading-none border font-mono ${
+                                a.statusFinanceiro === "Em Dia" ? "bg-emerald-[#1c2e22]/50 text-emerald-400 border-emerald-900/40" :
+                                a.statusFinanceiro === "Atrasado" ? "bg-red-[#331818]/50 text-red-500 border-red-900/40" : "bg-zinc-900 text-zinc-400 border-zinc-805"
+                              }`}>
+                                {a.statusFinanceiro}
                               </span>
-                              {effectiveRole === UserRole.ADMIN && (
-                                <span className={`inline-flex px-2 py-0.5 rounded-md text-[8.5px] uppercase font-bold leading-none border font-mono ${
-                                  a.statusFinanceiro === "Em Dia" ? "bg-emerald-[#1c2e22]/50 text-emerald-400 border-emerald-900/40" :
-                                  a.statusFinanceiro === "Atrasado" ? "bg-red-[#331818]/50 text-red-500 border-red-900/40" : "bg-zinc-900 text-zinc-400 border-zinc-805"
-                                }`}>
-                                  {a.statusFinanceiro}
-                                </span>
-                              )}
-                            </div>
+                            )}
                           </div>
-                        </div>
-
-                        {/* Dados adicionais com rótulo minimalista */}
-                        <div className="space-y-1 text-[11px] font-sans text-zinc-400 border-t border-zinc-900/60 pt-3">
-                          <div className="font-mono text-zinc-550 text-[10px] flex flex-col sm:flex-row sm:justify-between gap-1">
-                            <span>Modalidade: <strong className="text-zinc-300">{a.modalidade || "Kung Fu"}</strong></span>
-                            <span>Celular: <strong className="text-zinc-400">{a.celular || "-"}</strong></span>
-                          </div>
-                          {effectiveRole === UserRole.ADMIN && a.endereco && (
-                            <p className="text-zinc-400 flex items-center gap-1.5 leading-snug mt-1 text-[10px]">
-                              <span className="text-zinc-555 shrink-0">📍</span>
-                              <span className="truncate">{a.endereco}</span>
-                            </p>
-                          )}
-                        </div>
-
-                        {/* Ações do Card por papel */}
-                        <div className="flex flex-wrap gap-1 mt-1 border-t border-zinc-900/60 pt-3">
-                          <button
-                            onClick={() => setSelectedFichaAluno(a)}
-                            className="flex-1 min-w-[55px] text-zinc-350 hover:text-white hover:bg-zinc-900 duration-150 p-2 text-[10px] font-black uppercase bg-zinc-900 rounded-xl border border-zinc-850 cursor-pointer text-center"
-                          >
-                            Ficha
-                          </button>
-                          {effectiveRole === UserRole.ADMIN && (
-                            <>
-                              <button
-                                onClick={() => {
-                                  setAlunoSelecionadoExame(a);
-                                  setExameGradPretendida(a.graduacao || "Preparatória - Branca");
-                                  setExameData(new Date().toISOString().split("T")[0]);
-                                  setExameNotaTec(8);
-                                  setExameNotaTeor(8);
-                                  setExameAvaliador("Professor Décio");
-                                  setExameStatus("Aprovado");
-                                  setExameObs("");
-                                }}
-                                className="flex-1 min-w-[55px] text-amber-500 hover:text-amber-400 hover:bg-amber-950/40 duration-150 p-2 text-[10px] font-black uppercase bg-amber-950/20 rounded-xl border border-amber-900/30 cursor-pointer text-center"
-                              >
-                                Exame
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setEditingAlunoForForm(a);
-                                  setShowAddForm(true);
-                                  setTimeout(() => {
-                                    const formElement = document.getElementById("btn-sync-users-as-alunos") || document.getElementById("form-add-aluno");
-                                    if (formElement) {
-                                      formElement.scrollIntoView({ behavior: "smooth" });
-                                    }
-                                  }, 100);
-                                }}
-                                className="flex-1 min-w-[55px] text-blue-500 hover:text-blue-400 hover:bg-blue-955/40 duration-150 p-2 text-[10px] font-black uppercase bg-blue-900 rounded-xl border border-blue-900/30 cursor-pointer text-center"
-                              >
-                                Editar
-                              </button>
-                              <button
-                                onClick={() => {
-                                  if (confirm(`Tem certeza de que deseja INATIVAR o aluno ${a.nome}? O acesso será suspenso, mas seu histórico completo (mensalidades, presenças, exames e graduações) permanecerá preservado.`)) {
-                                    handleDeleteAluno(a.id);
-                                  }
-                                }}
-                                className="text-red-500 hover:text-red-400 hover:bg-red-955/40 duration-150 p-2 text-[10px] font-black uppercase bg-red-900 rounded-xl border border-red-900/30 cursor-pointer text-center"
-                              >
-                                Excluir
-                              </button>
-                            </>
-                          )}
                         </div>
                       </div>
-                    ))
+
+                      {/* Dados adicionais com rótulo minimalista */}
+                      <div className="space-y-1 text-[11px] font-sans text-zinc-400 border-t border-zinc-900/60 pt-3">
+                        <div className="font-mono text-zinc-550 text-[10px] flex flex-col sm:flex-row sm:justify-between gap-1">
+                          <span>Modalidade: <strong className="text-zinc-300">{a.modalidade || "Kung Fu"}</strong></span>
+                          <span>Celular: <strong className="text-zinc-400">{a.celular || "-"}</strong></span>
+                        </div>
+                        {effectiveRole === UserRole.ADMIN && a.endereco && (
+                          <p className="text-zinc-400 flex items-center gap-1.5 leading-snug mt-1 text-[10px]">
+                            <span className="text-zinc-555 shrink-0">📍</span>
+                            <span className="truncate">{a.endereco}</span>
+                          </p>
+                        )}
+                      </div>
+
+                      {/* Ações do Card por papel */}
+                      <div className="flex flex-wrap gap-1 mt-1 border-t border-zinc-900/60 pt-3">
+                        <button
+                          onClick={() => setSelectedFichaAluno(a)}
+                          className="flex-1 min-w-[55px] text-zinc-350 hover:text-white hover:bg-zinc-900 duration-150 p-2 text-[10px] font-black uppercase bg-zinc-900 rounded-xl border border-zinc-850 cursor-pointer text-center"
+                        >
+                          Ficha
+                        </button>
+                        {effectiveRole === UserRole.ADMIN && (
+                          <>
+                            <button
+                              onClick={() => {
+                                setAlunoSelecionadoExame(a);
+                                setExameGradPretendida(a.graduacao || "Preparatória - Branca");
+                                setExameData(new Date().toISOString().split("T")[0]);
+                                setExameNotaTec(8);
+                                setExameNotaTeor(8);
+                                setExameAvaliador("Professor Décio");
+                                setExameStatus("Aprovado");
+                                setExameObs("");
+                              }}
+                              className="flex-1 min-w-[55px] text-amber-500 hover:text-amber-400 hover:bg-amber-950/40 duration-150 p-2 text-[10px] font-black uppercase bg-amber-950/20 rounded-xl border border-amber-900/30 cursor-pointer text-center"
+                            >
+                              Exame
+                            </button>
+                            <button
+                              onClick={() => {
+                                setEditingAlunoForForm(a);
+                                setShowAddForm(true);
+                                setTimeout(() => {
+                                  const formElement = document.getElementById("btn-sync-users-as-alunos") || document.getElementById("form-add-aluno");
+                                  if (formElement) {
+                                    formElement.scrollIntoView({ behavior: "smooth" });
+                                  }
+                                }, 100);
+                              }}
+                              className="flex-1 min-w-[55px] text-blue-500 hover:text-blue-400 hover:bg-blue-955/40 duration-150 p-2 text-[10px] font-black uppercase bg-blue-900 rounded-xl border border-blue-900/30 cursor-pointer text-center"
+                            >
+                              Editar
+                            </button>
+                            <button
+                              onClick={() => {
+                                if (confirm(`Tem certeza de que deseja INATIVAR o aluno ${a.nome}? O acesso será suspenso, mas seu histórico completo (mensalidades, presenças, exames e graduações) permanecerá preservado.`)) {
+                                  handleDeleteAluno(a.id);
+                                }
+                              }}
+                              className="text-red-500 hover:text-red-400 hover:bg-red-955/40 duration-150 p-2 text-[10px] font-black uppercase bg-red-900 rounded-xl border border-red-900/30 cursor-pointer text-center"
+                            >
+                              Excluir
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  ))
                 )}
               </div>
 

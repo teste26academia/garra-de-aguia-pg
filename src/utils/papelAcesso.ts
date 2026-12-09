@@ -203,3 +203,19 @@ export function filtrarBuscaGlobal(params: {
     pagamentos: matchedPagamentos,
   };
 }
+
+export type OrdemAlfabetica = "AZ" | "ZA";
+
+export function ordenarPorNomeAluno<T>(
+  lista: T[],
+  obterNome: (item: T) => string,
+  ordem: OrdemAlfabetica = "AZ"
+): T[] {
+  return [...lista].sort((a, b) => {
+    const nomeA = normalizarTextoBusca(obterNome(a));
+    const nomeB = normalizarTextoBusca(obterNome(b));
+    const comp = nomeA.localeCompare(nomeB, "pt-BR");
+    return ordem === "ZA" ? -comp : comp;
+  });
+}
+
