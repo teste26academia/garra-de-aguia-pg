@@ -21,6 +21,8 @@ import {
 } from "lucide-react";
 import InstructorPanel from "./InstructorPanel";
 import StudentPanel from "./StudentPanel";
+import { AlunoTreinosGrade } from "./AlunoTreinosGrade";
+import { TipoAcessoCheckin } from "./ModalCheckinAluno";
 import { ChamadaRapida, ChamadaRapidaBatchPayload } from "./ChamadaRapida";
 import { Aluno, Turma, Presenca, Pagamento, HistoricoCorrecaoPresenca } from "../types";
 import { getDataHojeSaoPaulo, isPresencaPendente } from "../utils/frequenciaSemanal";
@@ -51,7 +53,15 @@ interface PresencasProps {
   defaultStudent?: Aluno;
   defaultStudentTurma?: Turma;
   pagamentos: Pagamento[];
-  handleSolicitarPresenca: (turmaId: string, data: string) => void;
+  handleSolicitarPresenca: (turmaId: string, data: string, opcoes?: any) => void;
+  handleSolicitarPresencaComAula?: (dados: {
+    turmaId: string;
+    data: string;
+    modalidade: string;
+    horario: string;
+    tipoAcesso: TipoAcessoCheckin;
+    observacao?: string;
+  }) => Promise<void> | void;
   onAbrirAulasGrade?: () => void;
   onAbrirFichaAluno?: (aluno: Aluno) => void;
   chavePix?: string;
@@ -196,6 +206,7 @@ export function Presencas({
   defaultStudentTurma,
   pagamentos,
   handleSolicitarPresenca,
+  handleSolicitarPresencaComAula,
   onAbrirAulasGrade,
   onAbrirFichaAluno,
   chavePix,
@@ -1293,66 +1304,25 @@ export function Presencas({
           </div>
         </div>
       ) : (
-        /* ALUNO CHECK-IN INTERFACE */
-        <div className="space-y-4 text-left">
-          <div className="pb-1 border-b border-zinc-900">
-            <h2 className="text-base font-black font-sans text-white uppercase">Minha Frequência de Treino</h2>
-            <p className="text-[10px] text-zinc-500">Solicite check-in de treino para validação do Professor</p>
-          </div>
-
-          <div className="bg-zinc-950 border border-zinc-900 rounded-2xl p-4.5 space-y-4">
-            <div className="flex items-center gap-2">
-              <Smartphone className="w-5 h-5 text-red-500" />
-              <span className="text-xs font-black text-amber-500 uppercase tracking-wide">Solicitação de Presença Remota</span>
-            </div>
-
-            <div className="space-y-3 font-sans text-xs">
-              <div className="space-y-1">
-                <label className="text-[10px] text-zinc-400 uppercase font-bold font-mono">SELECIONE A DATA DO SEU TREINO:</label>
-                <input
-                  id="student-checkin-date-input"
-                  type="date"
-                  value={selectedCheckinDate}
-                  onChange={(e) => setSelectedCheckinDate(e.target.value)}
-                  className="w-full bg-black border border-zinc-900 p-2 text-xs rounded text-white focus:outline-none focus:border-red-600"
-                />
-              </div>
-
-              <div className="p-3 bg-red-950/20 rounded border border-red-950 text-[10.5px] text-red-300 leading-normal">
-                O check-in inicia como PENDENTE. O Professor avaliará sua assiduidade e dedicação em aula para aprovação.
-              </div>
-
-              {studentStatusMsg && (
-                <div className="p-3 border border-amber-500/30 rounded text-[10.5px] text-amber-400 font-mono">
-                  {studentStatusMsg}
-                </div>
-              )}
-
-              <button
-                id="btn-aluno-checkin-submit"
-                onClick={handleStudentCheckin}
-                disabled={(defaultStudent?.status || "").toUpperCase().trim() === "INATIVO"}
-                className={`w-full text-white font-black text-xs uppercase py-3.5 rounded-xl transition-all ${
-                  (defaultStudent?.status || "").toUpperCase().trim() === "INATIVO"
-                    ? "bg-zinc-800 border border-zinc-700 text-zinc-500 opacity-60 cursor-not-allowed"
-                    : "bg-red-700 hover:bg-red-650 cursor-pointer shadow-md"
-                }`}
-              >
-                SOLICITAR CHECK-IN 🥋
-              </button>
-            </div>
-          </div>
-
-          {/* Student presence history */}
-          <StudentPanel
-            aluno={defaultStudent!}
-            turma={defaultStudentTurma!}
-            presencas={presencas}
-            pagamentos={pagamentos}
-            onSolicitarPresenca={handleSolicitarPresenca}
-            chavePix={chavePix}
-          />
-        </div>
+        /* ALUNO: GRADE SEMANAL DE TREINOS & CHECK-IN */
+        <AlunoTreinosGrade
+          aluno={defaultStudent}
+          turmas={turmas}
+          presencas={presencas}
+          onSolicitarPresencaComAula={async (dados) => {
+            if (handleSolicitarPresencaComAula) {
+              await handleSolicitarPresencaComAula(dados);
+            } else if (handleSolicitarPresenca) {
+              await handleSolicitarPresenca(dados.turmaId, dados.data, {
+                modalidade: dados.modalidade,
+                horario: dados.horario,
+                tipoPagamento: dados.tipoAcesso,
+                observacao: dados.observacao
+              });
+            }
+          }}
+          chavePix={chavePix}
+        />
       )}
     </div>
   );

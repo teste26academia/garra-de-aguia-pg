@@ -18,6 +18,7 @@ import { Alunos } from "./components/Alunos";
 import { Presencas } from "./components/Presencas";
 import { AulasGradeChamada, RegistrarPresencaAulaPayload } from "./components/AulasGradeChamada";
 import { ChamadaRapidaBatchPayload } from "./components/ChamadaRapida";
+import { TipoAcessoCheckin } from "./components/ModalCheckinAluno";
 import {
   buscarPresencaNaAula,
   extrairModalidadeLimpa,
@@ -2219,34 +2220,60 @@ export default function App() {
   };
 
   // 7. STUDENT PRESENCE REQUEST VIA APP (Requirement 3 mapped to Firestore)
-  const handleSolicitarPresenca = async (turmaId: string, data: string) => {
+  const handleSolicitarPresenca = async (
+    turmaId: string,
+    data: string,
+    opcoes?: {
+      modalidade?: string;
+      horario?: string;
+      tipoPagamento?: string;
+      observacao?: string;
+      alunoId?: string;
+      alunoNome?: string;
+    }
+  ) => {
     try {
-      const activeStudent = userProfile?.alunoId 
+      const activeStudent = defaultStudent || (userProfile?.alunoId 
         ? alunos.find(a => a.id === userProfile.alunoId) 
-        : (alunos.find(a => a.id === "stu_1") || alunos[0]);
+        : (userProfile?.email ? alunos.find(a => a.email?.toLowerCase() === userProfile.email?.toLowerCase()) : (alunos[0] || null)));
 
-      if (!activeStudent) {
+      const finalAlunoId = opcoes?.alunoId || activeStudent?.id;
+      const finalAlunoNome = opcoes?.alunoNome || activeStudent?.nome || "Aluno";
+
+      if (!finalAlunoId) {
         alert("Matrícula de aluno não encontrada no sistema de registro.");
         return;
       }
 
-      const isInactive = (activeStudent.status || "").toUpperCase().trim() === "INATIVO";
+      const isInactive = ((activeStudent?.status || "").toUpperCase().trim() === "INATIVO");
       if (isInactive) {
         alert("Acesso suspenso: Alunos inativos não podem solicitar presença ou realizar novos check-ins.");
         return;
       }
 
-      const targetTurma = turmas.find(t => t.id === turmaId);
+      const todasTurmas = turmas && turmas.length > 0 ? turmas : INITIAL_TURMAS;
+      const targetTurma = todasTurmas.find(t => t.id === turmaId);
       const now = new Date();
       const horaSolicitacao = now.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
-      const modalidadeTreino = targetTurma?.nomeEstilo || "Kung Fu";
-      const horarioTreino = targetTurma?.horario || "15:00 - 16:00";
+      const modalidadeTreino = opcoes?.modalidade || (targetTurma ? extrairModalidadeLimpa(targetTurma) : "Kung Fu");
+      const horarioTreino = opcoes?.horario || targetTurma?.horario || "15:00 - 16:00";
+
+      let observacaoTreino = opcoes?.observacao || "";
+      if (opcoes?.tipoPagamento) {
+        if (opcoes.tipoPagamento === "TOTALPASS") {
+          observacaoTreino = observacaoTreino ? `[TotalPass] ${observacaoTreino}` : "Check-in via TotalPass";
+        } else if (opcoes.tipoPagamento === "AVULSO") {
+          observacaoTreino = observacaoTreino ? `[Aula Avulsa] ${observacaoTreino}` : "Aula Avulsa";
+        } else if (opcoes.tipoPagamento === "GYMPASS") {
+          observacaoTreino = observacaoTreino ? `[Gympass/Wellhub] ${observacaoTreino}` : "Check-in via Gympass / Wellhub";
+        }
+      }
 
       const newPresenca: Presenca = {
-        id: `pres_req_${Date.now()}`,
-        turmaId,
-        alunoId: activeStudent.id,
-        alunoNome: activeStudent.nome,
+        id: `pres_req_${Date.now()}_${Math.random().toString(36).substr(2, 4)}`,
+        turmaId: turmaId || targetTurma?.id || "turma_1",
+        alunoId: finalAlunoId,
+        alunoNome: finalAlunoNome,
         data,
         status: "PENDING",
         solicitadoPorAluno: true,
@@ -2257,9 +2284,10 @@ export default function App() {
         horaSolicitacao,
         dataOriginal: data,
         horarioOriginal: horarioTreino,
-        turmaIdOriginal: turmaId,
+        turmaIdOriginal: turmaId || targetTurma?.id || "turma_1",
         modalidadeOriginal: modalidadeTreino,
-        historicoCorrecoes: []
+        historicoCorrecoes: [],
+        ...(observacaoTreino ? { observacao: observacaoTreino } : {})
       };
 
       await setDoc(doc(db, "presencas", newPresenca.id), newPresenca);
@@ -2272,6 +2300,24 @@ export default function App() {
       }
       throw err;
     }
+  };
+
+  const handleSolicitarPresencaComAula = async (dados: {
+    turmaId: string;
+    data: string;
+    modalidade: string;
+    horario: string;
+    tipoAcesso: TipoAcessoCheckin;
+    observacao?: string;
+  }) => {
+    await handleSolicitarPresenca(dados.turmaId, dados.data, {
+      modalidade: dados.modalidade,
+      horario: dados.horario,
+      tipoPagamento: dados.tipoAcesso,
+      observacao: dados.observacao
+    });
+    setStudentStatusMsg(`✓ Check-in de hoje (${dados.modalidade} às ${dados.horario}) enviado! Aguardando homologação do Professor.`);
+    setTimeout(() => setStudentStatusMsg(""), 6000);
   };
 
   // 8. APPROVE OR REJECT CHECKINS (Requirement 3 mapped to Firestore)
@@ -2942,7 +2988,7 @@ export default function App() {
 
   // Active student calculation based strictly on authenticated account linkage
   let defaultStudent: Aluno | undefined = undefined;
-  if (userProfile && userProfile.role === "ALUNO") {
+  if (userProfile && (userProfile.role === "ALUNO" || effectiveRole === UserRole.ALUNO)) {
     // 1. Tentar encontrar pelo alunoId vinculado no perfil de usuário
     if (userProfile.alunoId) {
       defaultStudent = alunos.find(a => a.id === userProfile.alunoId);
@@ -2956,15 +3002,19 @@ export default function App() {
       const emailLower = userProfile.email.trim().toLowerCase();
       defaultStudent = alunos.find(a => a.email && a.email.trim().toLowerCase() === emailLower);
     }
-    // 4. Objeto de perfil para aluno autenticado se não houver ficha salva na coleção
+    // 4. Se estiver em modo de preview de Aluno (ex: admin testando) e não houver vínculo pessoal, usa o primeiro aluno ativo da lista como exemplo
+    if (!defaultStudent && effectiveRole === UserRole.ALUNO && alunos.length > 0) {
+      defaultStudent = alunos[0];
+    }
+    // 5. Objeto de perfil para aluno autenticado se não houver ficha salva na coleção
     if (!defaultStudent) {
       defaultStudent = {
-        id: userProfile.alunoId || `stu_${userProfile.uid}`,
-        nome: userProfile.nome || user?.displayName || "Aluno",
-        email: userProfile.email || "",
-        celular: userProfile.celular || userProfile.telefone || "",
-        cpf: userProfile.cpf || "",
-        dataNascimento: userProfile.dataNascimento || "",
+        id: userProfile?.alunoId || (userProfile?.uid ? `stu_${userProfile.uid}` : "stu_aluno"),
+        nome: userProfile?.nome || user?.displayName || "Aluno",
+        email: userProfile?.email || "",
+        celular: userProfile?.celular || userProfile?.telefone || "",
+        cpf: userProfile?.cpf || "",
+        dataNascimento: userProfile?.dataNascimento || "",
         graduacao: "Preparatória - Branca",
         dataUltimaGraduacao: "",
         status: "Ativo" as const,
@@ -2975,13 +3025,13 @@ export default function App() {
         descontoFamiliaValor: 0,
         statusFinanceiro: "Em Dia" as const,
         observacoes: "Aluno autenticado.",
-        userId: userProfile.uid,
-        rg: userProfile.rg || "",
-        telefone: userProfile.telefone || userProfile.celular || "",
-        whatsapp: userProfile.whatsapp || userProfile.celular || "",
-        endereco: userProfile.endereco || "",
-        responsavel: userProfile.responsavel || "",
-        foto: userProfile.foto || "",
+        userId: userProfile?.uid,
+        rg: userProfile?.rg || "",
+        telefone: userProfile?.telefone || userProfile?.celular || "",
+        whatsapp: userProfile?.whatsapp || userProfile?.celular || "",
+        endereco: userProfile?.endereco || "",
+        responsavel: userProfile?.responsavel || "",
+        foto: userProfile?.foto || "",
         dataMatricula: new Date().toISOString().split("T")[0]
       } as Aluno;
     }
@@ -2990,9 +3040,10 @@ export default function App() {
     defaultStudent = undefined;
   }
 
-  const defaultStudentTurma = defaultStudent ? turmas.find(t => t.id === defaultStudent.turmaId) : undefined;
+  const todasTurmasDisponiveis = turmas && turmas.length > 0 ? turmas : INITIAL_TURMAS;
+  const defaultStudentTurma = defaultStudent ? todasTurmasDisponiveis.find(t => t.id === defaultStudent.turmaId) : undefined;
 
-  const turmasExibidasNaAba = effectiveRole === UserRole.INSTRUTOR ? turmasDeHojeDoInstrutor : turmas;
+  const turmasExibidasNaAba = effectiveRole === UserRole.INSTRUTOR ? turmasDeHojeDoInstrutor : todasTurmasDisponiveis;
   const presencasExibidasNaAba = effectiveRole === UserRole.INSTRUTOR ? presencasDoInstrutor : presencas;
 
   // Counts for filters (respeitando escopo do papel)
@@ -3869,6 +3920,7 @@ export default function App() {
                 defaultStudentTurma={defaultStudentTurma}
                 setActiveBottomTab={setActiveBottomTab}
                 handleStudentCheckin={handleStudentCheckin}
+                onSolicitarPresencaComAula={handleSolicitarPresencaComAula}
                 studentStatusMsg={studentStatusMsg}
                 graduacoes={graduacoes}
                 exames={exames}
@@ -4452,6 +4504,7 @@ export default function App() {
               defaultStudentTurma={defaultStudentTurma}
               pagamentos={mensalidadesVisiveis}
               handleSolicitarPresenca={handleSolicitarPresenca}
+              handleSolicitarPresencaComAula={handleSolicitarPresencaComAula}
               onUpdatePresenca={handleUpdatePresenca}
               onAbrirAulasGrade={() => setActiveBottomTab("aulas")}
               onAbrirFichaAluno={(al) => setSelectedFichaAluno(al)}

@@ -27,7 +27,7 @@ export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSo
   const [selectedDate, setSelectedDate] = useState(getDataHojeSaoPaulo());
   const [requestStatusMsg, setRequestStatusMsg] = useState("");
 
-  const studentPresencas = presencas.filter(p => p.alunoId === aluno.id);
+  const studentPresencas = aluno ? presencas.filter(p => p.alunoId === aluno.id) : [];
 
   // Status calculation: "Somente após aprovação a presença conta para frequência."
   // Valid attendances are APPROVED or Presente
@@ -37,7 +37,7 @@ export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSo
 
   const attendanceRate = processedClasessCount > 0 ? Math.round((presentCount / processedClasessCount) * 100) : 100;
 
-  const myPayments = pagamentos.filter(p => p.alunoId === aluno.id);
+  const myPayments = aluno ? pagamentos.filter(p => p.alunoId === aluno.id) : [];
 
   const mockPixKey = String(chavePix || "").trim() || CHAVE_PIX_PADRAO_ACADEMIA;
 
@@ -48,12 +48,7 @@ export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSo
   };
 
   const handleSendCheckin = () => {
-    if (!turma) {
-      setRequestStatusMsg("Você precisa estar matriculado em uma turma!");
-      return;
-    }
-
-    const isInactive = (aluno.status || "").toUpperCase().trim() === "INATIVO";
+    const isInactive = ((aluno?.status || "").toUpperCase().trim() === "INATIVO");
     if (isInactive) {
       setRequestStatusMsg("❌ Acesso suspenso: Alunos inativos não podem solicitar presença ou realizar novos check-ins.");
       return;
@@ -66,7 +61,8 @@ export default function StudentPanel({ aluno, turma, presencas, pagamentos, onSo
       return;
     }
 
-    onSolicitarPresenca(turma.id, selectedDate);
+    const targetTurmaId = turma?.id || "turma_1";
+    onSolicitarPresenca(targetTurmaId, selectedDate);
     setRequestStatusMsg("✓ Solicitação enviada! Status inicial: PENDENTE. Aguardando aprovação do Professor Décio Padovani.");
     setTimeout(() => setRequestStatusMsg(""), 6000);
   };

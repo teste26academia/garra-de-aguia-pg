@@ -26,6 +26,8 @@ import {
 } from "lucide-react";
 import { EagleClawLogo } from "./BrasaoOficial";
 import { Presenca, Aluno, Pagamento, GlobalConfigs, Turma, Exame, Produto, Venda, Familia } from "../types";
+import { ModalCheckinAluno, TipoAcessoCheckin } from "./ModalCheckinAluno";
+import { INITIAL_TURMAS } from "../data/mockData";
 import {
   buscarPresencaNaAula,
   extrairInicioFimHorario,
@@ -75,6 +77,14 @@ interface DashboardProps {
   defaultStudentTurma?: Turma;
   setActiveBottomTab: (tab: AppTabId) => void;
   handleStudentCheckin?: () => void;
+  onSolicitarPresencaComAula?: (dados: {
+    turmaId: string;
+    data: string;
+    modalidade: string;
+    horario: string;
+    tipoAcesso: TipoAcessoCheckin;
+    observacao?: string;
+  }) => Promise<void> | void;
   studentStatusMsg?: string;
   graduacoes?: any[]; // Historico de graduacoes real do Firestore
   exames?: Exame[];
@@ -113,6 +123,7 @@ export function Dashboard({
   defaultStudentTurma,
   setActiveBottomTab,
   handleStudentCheckin,
+  onSolicitarPresencaComAula,
   studentStatusMsg,
   graduacoes = [],
   exames = [],
@@ -134,6 +145,8 @@ export function Dashboard({
   const [settlingPayId, setSettlingPayId] = useState<string | null>(null);
   const [turmaModalHoje, setTurmaModalHoje] = useState<Turma | null>(null);
   const [centralFeedback, setCentralFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [modalCheckinAlunoAberto, setModalCheckinAlunoAberto] = useState<boolean>(false);
+  const [turmaPreSelecionadaCheckin, setTurmaPreSelecionadaCheckin] = useState<string | undefined>(undefined);
 
   // Data atual no fuso oficial da academia (America/Sao_Paulo)
   const hojeIso = getDataHojeSaoPaulo();
@@ -1423,7 +1436,10 @@ export function Dashboard({
             {handleStudentCheckin && (
               <div className="pt-2.5 space-y-2">
                 <button
-                  onClick={handleStudentCheckin}
+                  onClick={() => {
+                    setTurmaPreSelecionadaCheckin(undefined);
+                    setModalCheckinAlunoAberto(true);
+                  }}
                   disabled={(defaultStudent?.status || "").toUpperCase().trim() === "INATIVO"}
                   className={`w-full text-white font-black text-xs tracking-wider uppercase py-3 rounded-2xl transition-all flex items-center justify-center gap-2 border cursor-pointer ${
                     (defaultStudent?.status || "").toUpperCase().trim() === "INATIVO"
@@ -1518,8 +1534,8 @@ export function Dashboard({
               <div className="flex items-center gap-2">
                 <CalendarDays className="w-5 h-5 text-amber-500" />
                 <div>
-                  <h4 className="text-xs font-black uppercase text-zinc-200">Minha Turma &amp; Grade</h4>
-                  <p className="text-[10px] text-zinc-500 font-sans">Horários e dias de treino</p>
+                  <h4 className="text-xs font-black uppercase text-zinc-200">Treinos &amp; Grade de Hoje</h4>
+                  <p className="text-[10px] text-zinc-500 font-sans">Sem turma fixa · Treino livre em qualquer aula</p>
                 </div>
               </div>
               <button
@@ -1527,28 +1543,46 @@ export function Dashboard({
                 onClick={() => setActiveBottomTab("presencas")}
                 className="text-[10px] font-mono font-bold text-amber-400 hover:underline cursor-pointer"
               >
-                Ver treinos ↗
+                Ver grade completa ↗
               </button>
             </div>
 
-            {defaultStudentTurma ? (
-              <div className="bg-black/50 border border-zinc-900 rounded-2xl p-3.5 space-y-1.5 text-xs">
-                <p className="font-bold text-white">{defaultStudentTurma.nomeEstilo}</p>
-                <p className="text-[11px] font-mono text-amber-400">
-                  {defaultStudentTurma.horario || "Horário a confirmar"} ·{" "}
-                  {Array.isArray(defaultStudentTurma.diasSemana) && defaultStudentTurma.diasSemana.length > 0
-                    ? defaultStudentTurma.diasSemana.join(", ")
-                    : "Grade semanal"}
-                </p>
-                <p className="text-[10px] text-zinc-400">
-                  Instrutor: <strong className="text-zinc-200">{defaultStudentTurma.instrutorNome || "Professor"}</strong>
-                </p>
-              </div>
-            ) : (
-              <div className="bg-black/50 border border-zinc-900 rounded-2xl p-3.5 text-xs text-zinc-400">
-                Modalidade: <strong className="text-white">{defaultStudent?.modalidade || "Kung Fu"}</strong> · Consulte sua turma na aba Treinos/Turmas.
-              </div>
-            )}
+            {/* Lista das aulas de hoje para o aluno */}
+            <div className="space-y-1.5">
+              {aulasDeHoje.length === 0 ? (
+                <div className="bg-black/50 border border-zinc-900 rounded-2xl p-3.5 text-xs text-zinc-400">
+                  Hoje ({diaHojeInfo.completo}) não há aulas regulares na grade. Consulte a grade completa para ver os treinos da semana.
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  <p className="text-[10px] font-mono font-bold text-zinc-400 uppercase">Aulas de Hoje ({diaHojeInfo.curto}):</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {aulasDeHoje.map((t) => {
+                      const modLimpa = extrairModalidadeLimpa(t);
+                      return (
+                        <div
+                          key={t.id}
+                          onClick={() => {
+                            setTurmaPreSelecionadaCheckin(t.id);
+                            setModalCheckinAlunoAberto(true);
+                          }}
+                          className="bg-black/60 hover:bg-zinc-900 border border-zinc-900 hover:border-red-900/60 rounded-xl p-2.5 transition-all cursor-pointer flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-bold text-white text-xs truncate">{modLimpa}</p>
+                            <p className="text-[10.5px] font-mono text-amber-400">{t.horario}</p>
+                            <p className="text-[9.5px] text-zinc-500 truncate">Instrutor: {t.instrutorNome || "Professor"}</p>
+                          </div>
+                          <span className="shrink-0 text-[10px] font-mono font-bold px-2 py-1 rounded bg-red-950 text-red-300 border border-red-900/60">
+                            Check-in ⚡
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Minhas Mensalidades (Resumo exclusivo do aluno) */}
@@ -1790,6 +1824,25 @@ export function Dashboard({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal de Escolha de Aula de Hoje para o Aluno (inclusive TotalPass e Avulso) */}
+      {activeRole === "ALUNO" && (
+        <ModalCheckinAluno
+          isOpen={modalCheckinAlunoAberto}
+          onClose={() => setModalCheckinAlunoAberto(false)}
+          aluno={defaultStudent}
+          turmas={turmas && turmas.length > 0 ? turmas : INITIAL_TURMAS}
+          presencas={presencas}
+          initialTurmaId={turmaPreSelecionadaCheckin}
+          onConfirmarCheckin={async (dados) => {
+            if (onSolicitarPresencaComAula) {
+              await onSolicitarPresencaComAula(dados);
+            } else if (handleStudentCheckin) {
+              await handleStudentCheckin();
+            }
+          }}
+        />
       )}
 
     </div>
